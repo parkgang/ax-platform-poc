@@ -304,13 +304,6 @@ services:
         echo "Files in shared volumes:"
         echo
         ls -la /opt/airflow/{logs,dags,plugins,config}
-        echo
-        # pdf_ingest DAG 의 동시 처리 개수를 제한하는 Pool (태스크 1개 ≈ 메모리 1.5GB)
-        # - 없을 때만 슬롯 1개로 만든다. UI(Admin > Pools)에서 바꾼 슬롯 수는 재기동해도 유지된다.
-        # - Pool이 없으면 해당 태스크가 실행되지 않고 대기하므로 반드시 필요하다.
-        echo "Ensuring pool pdf_ocr exists"
-        /entrypoint airflow pools get pdf_ocr >/dev/null 2>&1 \
-          || /entrypoint airflow pools set pdf_ocr 1 "pdf_ingest OCR 동시 처리 수 (태스크 1개 = 메모리 약 1.5GB)"
 
     # yamllint enable rule:line-length
     environment:
