@@ -1,3 +1,11 @@
+// 대학 AX 데이터 에이전트
+//
+//   START → router ─┬─ clarify ─────────────────────────→ END   (동명이인 되묻기)
+//                   ├─ plan (온톨로지·RDB·PDF 를 오가며 탐색) → synthesize (LLM 답변) → END
+//                   ├─ debug (/graph /sql /doc /lake: 저장소 단독 조회) → END
+//                   └─ chat (일반 대화) → END
+//
+// 자세한 설계는 backend/README.md 참고
 import {
   Annotation,
   END,
@@ -10,345 +18,352 @@ import { AIMessage } from "@langchain/core/messages";
 import { ChatOllama } from "@langchain/ollama";
 
 import { config } from "./datasources/config";
-import { cypher } from "./datasources/graph";
-import { literal, trinoQuery } from "./datasources/lake";
-import { sql } from "./datasources/rdb";
-import { searchDocs } from "./datasources/vector";
+import { DEBUG_PREFIXES, type DebugRoute, runDebug } from "./debug";
+import {
+  describe,
+  EMPTY_RESOLVED,
+  type Entity,
+  flatten,
+  type Resolved,
+  resolveEntities,
+} from "./lib/entities";
+import { asOfDate, currentTerm, parseTerm, termLabel } from "./lib/time";
+import { Trace } from "./lib/trace";
+import { choosePlan, findPlan } from "./plans";
 
-// Ollama LLM (일반 대화에만 사용)
-const model = new ChatOllama({
+const chatModel = new ChatOllama({
   model: config.chatModel,
   baseUrl: config.ollamaUrl,
+});
+
+const synthModel = new ChatOllama({
+  model: config.synthModel,
+  baseUrl: config.ollamaUrl,
+  temperature: 0,
 });
 
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
 
-type Route = "graph" | "rdb" | "vector" | "lake" | "chat";
+type Route = "plan" | "clarify" | "debug" | "chat";
 
-type Entity = { label: string; id: string; name: string };
+type Pending = { question: string; candidates: Entity[] };
 
 const AgentState = Annotation.Root({
   ...MessagesAnnotation.spec,
-  // router 가 정한 경로와 질문에서 찾은 엔티티
   route: Annotation<Route>,
   question: Annotation<string>,
-  entities: Annotation<Entity[]>,
+  resolved: Annotation<Resolved>,
+  planName: Annotation<string | undefined>,
+  debugRoute: Annotation<DebugRoute | undefined>,
+  /** 탐색으로 확정한 핵심 결론과 근거 (synthesize 의 입력) */
+  conclusions: Annotation<string[]>,
+  facts: Annotation<string[]>,
+  /** 되묻기 중인 원래 질문과 후보. 다음 턴의 답변으로 이어받는다 */
+  pending: Annotation<Pending | null>,
 });
 
 type State = typeof AgentState.State;
 
-// ---------------------------------------------------------------------------
-// 엔티티 사전: 온톨로지의 (id, name) 을 질문 문자열과 매칭한다
-// ---------------------------------------------------------------------------
-
-let entityCache: { at: number; entities: Entity[] } | undefined;
-
-async function loadEntities(): Promise<Entity[]> {
-  if (entityCache && Date.now() - entityCache.at < 5 * 60_000) {
-    return entityCache.entities;
-  }
-  // id 가 없는 노드는 예전 직무/기술 실습 데이터라 제외한다
-  const entities = await cypher<Entity>(
-    `MATCH (n)
-      WHERE n.id IS NOT NULL AND n.name IS NOT NULL
-        AND NOT n:Document AND NOT n:Offering
-     RETURN labels(n)[0] AS label, n.id AS id, n.name AS name`,
-  );
-  // 긴 이름부터 매칭해야 '인공지능' 이 '인공지능 반도체' 안에서 먼저 잡히지 않는다
-  entities.sort((a, b) => b.name.length - a.name.length);
-  entityCache = { at: Date.now(), entities };
-  return entities;
-}
-
-function findEntities(question: string, entities: Entity[]): Entity[] {
-  // 1) 긴 이름부터 질문에서 지워 가며 매칭된 이름/ID 를 모은다
-  const names = new Set<string>();
-  const ids = new Set<string>();
-  let rest = question;
-  for (const entity of entities) {
-    if (rest.includes(entity.id)) {
-      ids.add(entity.id);
-      rest = rest.replaceAll(entity.id, " ");
-    }
-    if (names.has(entity.name) || rest.includes(entity.name)) {
-      names.add(entity.name);
-      rest = rest.replaceAll(entity.name, " ");
-    }
-  }
-  // 2) 같은 이름의 엔티티는 모두 돌려준다 (동명이인 판단은 다음 노드의 몫)
-  return entities.filter((e) => ids.has(e.id) || names.has(e.name));
-}
-
-// ---------------------------------------------------------------------------
-// 1. Router
-// ---------------------------------------------------------------------------
-
-// 테스트용 명시 경로: "/graph 홍길동" 처럼 쓰면 해당 저장소로 바로 보낸다
-const PREFIX_ROUTES: Record<string, Route> = {
-  "/graph": "graph",
-  "/sql": "rdb",
-  "/doc": "vector",
-  "/lake": "lake",
-  "/chat": "chat",
+const lastUserText = (state: State) => {
+  const last = state.messages.at(-1);
+  return typeof last?.content === "string" ? last.content.trim() : "";
 };
 
-const KEYWORDS = {
-  // Iceberg: 변경 이력/원천 보관
-  lake: /이력|히스토리|변경\s*내역|스냅샷|원본\s*청크/,
-  // 온톨로지: 엔티티 사이의 관계를 따라가야 하는 질문
-  graph:
-    /지도\s*교수|공동\s*연구|연구\s*(분야|하는)|들었던|수강|가르치|강의하는|선수\s*과목|거주|관계|연결/,
-  // PDF: 규정·학칙·문서 내용
-  vector:
-    /규정|학칙|조항|제\s*\d+\s*조|기준|최대|최소|몇\s*(년|학점|회)|방법|절차|영수증|강의계획서|평가/,
-};
+// ---------------------------------------------------------------------------
+// 1. Router: entity_resolver + 조건별 계획 선택
+// ---------------------------------------------------------------------------
+
+/** 되묻기에 대한 답변에서 후보를 고른다: 학번 · 학과(약칭 포함) · '첫 번째' */
+async function pickCandidate(reply: string, candidates: Entity[]) {
+  const byId = candidates.filter((c) => reply.includes(c.id));
+  if (byId.length === 1) return byId[0];
+
+  const { depts } = await resolveEntities(reply);
+  const byDept = candidates.filter((c) => depts.some((d) => d.id === c.deptId));
+  if (byDept.length === 1) return byDept[0];
+
+  if (/첫|1\s*번|앞/.test(reply)) return candidates[0];
+  if (/두|2\s*번|뒤/.test(reply)) return candidates[1];
+  return undefined;
+}
 
 async function routerNode(state: State): Promise<Partial<State>> {
-  const lastMessage = state.messages.at(-1);
-  let question =
-    typeof lastMessage?.content === "string" ? lastMessage.content.trim() : "";
+  let question = lastUserText(state);
 
-  let route: Route | undefined;
+  // 테스트용 접두어: 저장소 단독 조회
   const prefix = question.split(/\s+/, 1)[0];
-  if (prefix in PREFIX_ROUTES) {
-    route = PREFIX_ROUTES[prefix];
+  if (prefix in DEBUG_PREFIXES) {
+    const target = DEBUG_PREFIXES[prefix];
     question = question.slice(prefix.length).trim();
+    const resolved = await resolveEntities(question);
+    return {
+      route: target === "chat" ? "chat" : "debug",
+      debugRoute: target === "chat" ? undefined : target,
+      question,
+      resolved,
+      pending: null,
+    };
   }
 
-  const entities = findEntities(question, await loadEntities());
-
-  if (!route) {
-    if (KEYWORDS.lake.test(question)) route = "lake";
-    else if (entities.length > 0 && KEYWORDS.graph.test(question))
-      route = "graph";
-    else if (KEYWORDS.vector.test(question)) route = "vector";
-    else if (entities.length > 0) route = "rdb";
-    else route = "chat";
+  // 되묻기 답변이면 원래 질문에 고른 사람의 ID 를 붙여 다시 해석한다
+  if (state.pending) {
+    const chosen = await pickCandidate(question, state.pending.candidates);
+    if (chosen) question = `${state.pending.question} (${chosen.id})`;
   }
 
-  return { route, question, entities };
-}
-
-function routeCondition(state: State): Route {
-  return state.route;
-}
-
-// ---------------------------------------------------------------------------
-// 2. 온톨로지 (Neo4j): 엔티티의 1-hop 관계
-// ---------------------------------------------------------------------------
-
-async function graphNode(state: State): Promise<Partial<State>> {
-  if (state.entities.length === 0) {
-    return reply("graph", "질문에서 온톨로지 엔티티를 찾지 못했습니다.");
+  const resolved = await resolveEntities(question);
+  const plan = choosePlan(question, resolved);
+  if (!plan) {
+    return { route: "chat", question, resolved, pending: null };
   }
 
-  const sections: string[] = [];
-  for (const entity of state.entities) {
-    const rows = await cypher<{
-      rel: string;
-      outgoing: boolean;
-      label: string;
-      id: string;
-      name: string;
-      props: Record<string, unknown>;
-    }>(
-      `MATCH (n {id: $id})-[r]-(m)
-        WHERE m.id IS NOT NULL
-       RETURN type(r) AS rel, startNode(r) = n AS outgoing,
-              labels(m)[0] AS label, m.id AS id, m.name AS name,
-              properties(r) AS props
-       ORDER BY rel, id
-       LIMIT 40`,
-      { id: entity.id },
-    );
-    const lines = rows.map((row) => {
-      const arrow = row.outgoing ? `-[${row.rel}]->` : `<-[${row.rel}]-`;
-      const { source, ...rest } = row.props;
-      const extra = Object.keys(rest).length ? ` ${JSON.stringify(rest)}` : "";
-      return `- ${arrow} (${row.label} ${row.id} ${row.name})${extra} · source=${source ?? "-"}`;
-    });
-    sections.push(
-      `**${entity.label} ${entity.id} ${entity.name}**\n${lines.join("\n") || "- 관계 없음"}`,
-    );
+  if (plan.needsStudent && resolved.students.length > 1) {
+    return {
+      route: "clarify",
+      question,
+      resolved,
+      planName: plan.name,
+      pending: { question, candidates: resolved.students },
+    };
   }
-  return reply("graph", sections.join("\n\n"));
-}
-
-// ---------------------------------------------------------------------------
-// 3. RDB (postgres_consumer): 엔티티의 기본 정보
-// ---------------------------------------------------------------------------
-
-async function rdbNode(state: State): Promise<Partial<State>> {
-  const ids = (label: string) =>
-    state.entities.filter((e) => e.label === label).map((e) => e.id);
-
-  const sections: string[] = [];
-
-  const students = ids("Student");
-  if (students.length) {
-    const rows = await sql(
-      `SELECT s.student_id, s.name, d.name AS dept, p.name AS advisor,
-              s.admission_year, s.status
-         FROM students s
-         LEFT JOIN departments d ON d.dept_id = s.dept_id
-         LEFT JOIN professors p ON p.prof_id = s.advisor_prof_id
-        WHERE s.student_id = ANY($1)
-        ORDER BY s.student_id`,
-      [students],
-    );
-    sections.push(table("students", rows));
-  }
-
-  const professors = ids("Professor");
-  if (professors.length) {
-    const rows = await sql(
-      `SELECT p.prof_id, p.name, d.name AS dept, p.position,
-              p.hire_date, p.retire_date
-         FROM professors p
-         LEFT JOIN departments d ON d.dept_id = p.dept_id
-        WHERE p.prof_id = ANY($1)
-        ORDER BY p.prof_id`,
-      [professors],
-    );
-    sections.push(table("professors", rows));
-  }
-
-  const courses = ids("Course");
-  if (courses.length) {
-    const rows = await sql(
-      `SELECT c.course_id, c.name, d.name AS dept, c.credits,
-              c.prereq_course_id
-         FROM courses c
-         LEFT JOIN departments d ON d.dept_id = c.dept_id
-        WHERE c.course_id = ANY($1)
-        ORDER BY c.course_id`,
-      [courses],
-    );
-    sections.push(table("courses", rows));
-  }
-
-  return reply(
-    "rdb",
-    sections.join("\n\n") ||
-      `RDB 조회 대상(학생·교수·과목)을 찾지 못했습니다. 찾은 엔티티: ${describe(state.entities)}`,
-  );
-}
-
-// ---------------------------------------------------------------------------
-// 4. 벡터 DB (Qdrant): PDF 의미 검색
-// ---------------------------------------------------------------------------
-
-async function vectorNode(state: State): Promise<Partial<State>> {
-  // documents + pdf_documents 두 컬렉션을 함께 검색한다
-  const hits = await searchDocs(state.question, { limit: 5 });
-  if (hits.length === 0) return reply("vector", "관련 문서를 찾지 못했습니다.");
-
-  const body = hits
-    .map(
-      (hit, i) =>
-        `${i + 1}. **${hit.title ?? hit.fileName}** ` +
-        `(${hit.docId ?? "-"} · ${hit.docType ?? "-"} · owner ${hit.ownerId ?? "-"} · ` +
-        `p.${hit.pages.join(",") || "-"} · ${hit.collection} · score ${hit.score?.toFixed(3)})\n` +
-        hit.content
-          .split("\n")
-          .map((line) => `   > ${line}`)
-          .join("\n"),
-    )
-    .join("\n\n");
-  return reply("vector", body);
-}
-
-// ---------------------------------------------------------------------------
-// 5. Iceberg (Trino): CDC 로 쌓인 변경 이력
-// ---------------------------------------------------------------------------
-
-async function lakeNode(state: State): Promise<Partial<State>> {
-  const sections: string[] = [];
-
-  const students = state.entities.filter((e) => e.label === "Student");
-  if (students.length) {
-    const rows = await trinoQuery(
-      `SELECT student_id, name, dept_id, status, __op AS op,
-              CAST(from_unixtime(__source_ts_ns / 1e9) AS varchar) AS changed_at
-         FROM iceberg.cdc.cdc_public_students
-        WHERE student_id IN (${students.map((s) => literal(s.id)).join(", ")})
-        ORDER BY student_id, __source_ts_ns`,
-    );
-    sections.push(table("iceberg.cdc.cdc_public_students", rows));
-  }
-
-  const professors = state.entities.filter((e) => e.label === "Professor");
-  if (professors.length) {
-    const rows = await trinoQuery(
-      `SELECT prof_id, name, position, CAST(retire_date AS varchar) AS retire_date,
-              __op AS op,
-              CAST(from_unixtime(__source_ts_ns / 1e9) AS varchar) AS changed_at
-         FROM iceberg.cdc.cdc_public_professors
-        WHERE prof_id IN (${professors.map((p) => literal(p.id)).join(", ")})
-        ORDER BY prof_id, __source_ts_ns`,
-    );
-    sections.push(table("iceberg.cdc.cdc_public_professors", rows));
-  }
-
-  if (sections.length === 0) {
-    // 엔티티가 없으면 PDF 청크 원본 보관 현황을 보여준다
-    const rows = await trinoQuery(
-      `SELECT split_part(file_name, '_', 1) AS kind,
-              count(DISTINCT file_name) AS files, count(*) AS chunks
-         FROM iceberg.pdf.document_chunks
-        GROUP BY 1 ORDER BY 1`,
-    );
-    sections.push(table("iceberg.pdf.document_chunks", rows));
-  }
-
-  return reply("lake", sections.join("\n\n"));
-}
-
-// ---------------------------------------------------------------------------
-// 6. 일반 질문
-// ---------------------------------------------------------------------------
-
-async function chatNode(state: State): Promise<Partial<State>> {
-  const response = await model.invoke([
-    {
-      role: "system",
-      content: "너는 친절한 AI 개발 도우미야. 한국어로 답변해.",
-    },
-    ...state.messages,
-  ]);
 
   return {
-    messages: [response],
+    route: "plan",
+    question,
+    resolved,
+    planName: plan.name,
+    pending: null,
   };
 }
 
 // ---------------------------------------------------------------------------
-// helpers
+// 2. Clarify: 동명이인 되묻기 (다음 턴에서 router 가 이어받는다)
 // ---------------------------------------------------------------------------
 
-function reply(route: Route, body: string): Partial<State> {
-  return { messages: [new AIMessage(`\`[route: ${route}]\`\n\n${body}`)] };
+async function clarifyNode(state: State): Promise<Partial<State>> {
+  const candidates = state.pending?.candidates ?? [];
+  const name = candidates[0]?.name ?? "";
+  const options = candidates
+    .map((c) => `**${c.deptName}(${c.id})**`)
+    .join(", ");
+  return {
+    messages: [
+      new AIMessage(
+        `${name} 학생이 ${candidates.length}명입니다. ${options} 중 누구인가요?\n\n` +
+          `학과나 학번으로 답해 주세요. (예: "${candidates[0]?.deptName}")`,
+      ),
+    ],
+  };
 }
 
-function describe(entities: Entity[]) {
-  return (
-    entities.map((e) => `${e.label} ${e.id} ${e.name}`).join(", ") || "없음"
-  );
+// ---------------------------------------------------------------------------
+// 3. Plan: 정해진 탐색 계획 실행 (온톨로지 · RDB · PDF 를 오간다)
+// ---------------------------------------------------------------------------
+
+async function planNode(state: State): Promise<Partial<State>> {
+  const plan = findPlan(state.planName ?? "");
+  if (!plan) return { conclusions: [], facts: [] };
+
+  const trace = new Trace();
+  const r = state.resolved ?? EMPTY_RESOLVED;
+  const term = parseTerm(state.question);
+
+  try {
+    await plan.run({ question: state.question, r, term, trace });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      conclusions: [],
+      facts: [],
+      messages: [
+        new AIMessage(
+          `${trace.toMarkdown(plan.title)}\n\n⚠️ 탐색 중 오류: ${message}`,
+        ),
+      ],
+    };
+  }
+
+  const found = flatten(r)
+    .filter((e) => e.label !== "Department")
+    .map(describe)
+    .join(", ");
+  const header = [
+    `기준일 ${asOfDate()} (현재 ${termLabel(currentTerm())})`,
+    found ? `인식한 엔티티: ${found}` : "",
+    term ? `질문 속 학기: ${termLabel(term)}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return {
+    conclusions: trace.conclusions,
+    facts: trace.facts,
+    messages: [new AIMessage(`${trace.toMarkdown(plan.title)}\n\n_${header}_`)],
+  };
 }
 
-function table(title: string, rows: Record<string, unknown>[]) {
-  if (rows.length === 0) return `**${title}**: 결과 없음`;
-  const cols = Object.keys(rows[0]);
-  const cell = (v: unknown) =>
-    v === null || v === undefined ? "-" : String(v);
-  return [
-    `**${title}**`,
-    `| ${cols.join(" | ")} |`,
-    `| ${cols.map(() => "---").join(" | ")} |`,
-    ...rows.map((row) => `| ${cols.map((c) => cell(row[c])).join(" | ")} |`),
+function afterPlan(state: State) {
+  return state.conclusions?.length || state.facts?.length ? "synthesize" : END;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Synthesize: 근거(facts)만으로 LLM 이 답을 쓴다
+// ---------------------------------------------------------------------------
+
+const SYNTH_SYSTEM = `너는 대학 행정 데이터 도우미다. 주어진 자료만 근거로 질문에 한국어 존댓말로 답한다.
+규칙:
+- [핵심 결론]이 있으면 그 내용을 빠짐없이, 같은 의미로 전달한다. 순서대로 자연스러운 문장으로 다듬기만 한다.
+- 사람 이름, 숫자, 날짜, 금액은 자료에 적힌 그대로 쓴다. 이름을 서로 바꾸거나 값을 더하고 빼는 새 계산을 하지 않는다.
+- [근거]는 결론을 설명할 때 필요한 만큼만 짧게 인용한다. 규정 조항 번호가 있으면 함께 적는다.
+- [핵심 결론]이 없으면 [근거]에서 질문에 맞는 내용만 골라 답한다. 자료에 없는 내용은 추측하지 말고 확인되지 않았다고 말한다.
+- 2~5문장으로 답한다. 목록이 필요하면 짧은 글머리표를 써도 된다.`;
+
+const SYNTH_SYSTEM_SEARCH = `너는 대학 행정 데이터 도우미다. 참고 문서만 근거로 질문에 한국어 존댓말로 답한다.
+규칙:
+- 참고 문서에서 질문에 맞는 조항 하나를 골라 답하고, 끝에 그 조항이 실린 문서 이름과 조항 번호를 괄호로 적는다. 조항 번호는 답의 근거가 된 문장 바로 앞에 적힌 "제○조"를 그대로 옮긴다.
+- 숫자와 날짜는 문서에 적힌 그대로 쓴다. 문서에 없는 내용은 추측하지 말고 확인되지 않았다고 말한다.
+- 바로 답부터 시작한다. 2~3문장.`;
+
+async function synthesizeNode(state: State): Promise<Partial<State>> {
+  const hasConclusions = state.conclusions.length > 0;
+  const input = [
+    `질문: ${state.question}`,
+    ...(hasConclusions
+      ? [`기준일: ${asOfDate()} (현재 ${termLabel(currentTerm())})`]
+      : []),
+    "",
+    ...(hasConclusions
+      ? ["[핵심 결론]", ...state.conclusions.map((c) => `- ${c}`), ""]
+      : []),
+    hasConclusions ? "[근거]" : "참고 문서:",
+    ...state.facts.map((f) => (f.startsWith("-") ? f : `- ${f}`)),
   ].join("\n");
+
+  try {
+    // 검증을 통과한 답만 내보내려고 토큰 스트리밍은 끈다 (탐색 과정 메시지는 먼저 표시된다)
+    const response = await synthModel.invoke(
+      [
+        {
+          role: "system",
+          content: hasConclusions ? SYNTH_SYSTEM : SYNTH_SYSTEM_SEARCH,
+        },
+        { role: "user", content: input },
+      ],
+      { tags: ["nostream"] },
+    );
+    // 작은 모델이 붙이는 "답변:" 머리말 제거
+    if (typeof response.content === "string") {
+      response.content = response.content
+        .replace(/^\s*(답변|답)\s*[:：]\s*/, "")
+        .trim();
+    }
+    const problem = groundingProblem(String(response.content), state);
+    if (problem && hasConclusions) {
+      return {
+        messages: [
+          new AIMessage(
+            `${politeAnswer(state.conclusions)}\n\n` +
+              `_LLM 답변이 조회 결과와 달라(${problem}) 확정된 결론으로 답했습니다._`,
+          ),
+        ],
+      };
+    }
+    return { messages: [response] };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      messages: [
+        new AIMessage(
+          `LLM 답변 생성에 실패해서 조회 결과를 그대로 보여드립니다. (${message})\n\n` +
+            [...state.conclusions, ...state.facts]
+              .map((f) => (f.startsWith("-") ? f : `- ${f}`))
+              .join("\n"),
+        ),
+      ],
+    };
+  }
+}
+
+/** 숫자 4자리 이상(또는 쉼표 포함)만 비교한다. 날짜의 연도, 금액이 여기에 해당한다 */
+const bigNumbers = (text: string) =>
+  (text.match(/\d[\d,]*/g) ?? [])
+    .map((n) => n.replaceAll(",", ""))
+    .filter((n) => n.length >= 4);
+
+/**
+ * 숫자 근거 검사: ① 답에 자료에 없는 숫자가 나오면 안 된다 ② 첫 결론의 금액은 답에 있어야 한다.
+ * 작은 LLM 이 금액을 다시 더해 틀리는 경우를 잡는다.
+ */
+function groundingProblem(answer: string, state: State): string | undefined {
+  const source = [state.question, ...state.conclusions, ...state.facts]
+    .join(" ")
+    .replaceAll(",", "");
+  const invented = bigNumbers(answer).filter((n) => !source.includes(n));
+  if (invented.length) return `자료에 없는 숫자 ${invented.join(", ")}`;
+
+  const said = new Set(bigNumbers(answer).map((n) => n.replace(/^-/, "")));
+  // 첫 결론의 첫 문장(핵심 답)에 나온 금액
+  const headline = state.conclusions[0]?.split(/(?<=다\.)\s/)[0] ?? "";
+  const required = (headline.match(/-?[\d,]+원/g) ?? [])
+    .map((n) => n.replaceAll(/[,원-]/g, ""))
+    .filter((n) => n.length >= 4);
+  const missing = required.filter((n) => !said.has(n));
+  if (missing.length) return `결론의 금액 ${missing.join(", ")} 누락`;
+  return undefined;
+}
+
+/** 결론 문장(평서형)을 존댓말 답변으로 */
+const POLITE: [RegExp, string][] = [
+  [/되었다(?=[.)\s]|$)/g, "되었습니다"],
+  [/했다(?=[.)\s]|$)/g, "했습니다"],
+  [/이다(?=[.)\s(]|$)/g, "입니다"],
+  [/없다(?=[.)\s]|$)/g, "없습니다"],
+  [/있다(?=[.)\s]|$)/g, "있습니다"],
+  [/한다(?=[.)\s]|$)/g, "합니다"],
+  [/맞다(?=[.)\s]|$)/g, "맞습니다"],
+];
+
+function politeAnswer(conclusions: string[]) {
+  return conclusions
+    .map((c) => POLITE.reduce((text, [re, to]) => text.replace(re, to), c))
+    .map((c) => `- ${c}`)
+    .join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// 5. Debug / Chat
+// ---------------------------------------------------------------------------
+
+async function debugNode(state: State): Promise<Partial<State>> {
+  let body: string;
+  try {
+    body = await runDebug(
+      state.debugRoute ?? "vector",
+      state.question,
+      flatten(state.resolved ?? EMPTY_RESOLVED),
+    );
+  } catch (error) {
+    // 저장소 하나가 내려가도(예: Trino OOM) 그래프 실행 전체를 멈추지 않는다.
+    // trino-client(axios)는 연결 거부 시 message가 "Error"뿐이라 code를 먼저 본다.
+    const e = error as { message?: string; code?: string };
+    body = `조회에 실패했습니다: ${e.code ?? e.message ?? String(error)}`;
+  }
+  return { messages: [new AIMessage(`\`[${state.debugRoute}]\`\n\n${body}`)] };
+}
+
+async function chatNode(state: State): Promise<Partial<State>> {
+  const response = await chatModel.invoke([
+    {
+      role: "system",
+      content:
+        "너는 대학 행정 데이터 도우미야. 한국어로 답변해. " +
+        "학생·교수·과목 이름이나 규정에 대해 물으면 구체적인 이름을 넣어 다시 질문해 달라고 안내해.",
+    },
+    ...state.messages.slice(-10),
+  ]);
+  return { messages: [response] };
 }
 
 // ---------------------------------------------------------------------------
@@ -357,26 +372,27 @@ function table(title: string, rows: Record<string, unknown>[]) {
 
 const graph = new StateGraph(AgentState)
   .addNode("router", routerNode)
-  .addNode("graph", graphNode)
-  .addNode("rdb", rdbNode)
-  .addNode("vector", vectorNode)
-  .addNode("lake", lakeNode)
+  .addNode("clarify", clarifyNode)
+  .addNode("plan", planNode)
+  .addNode("synthesize", synthesizeNode)
+  .addNode("debug", debugNode)
   .addNode("chat", chatNode)
 
   .addEdge(START, "router")
-
-  .addConditionalEdges("router", routeCondition, {
-    graph: "graph",
-    rdb: "rdb",
-    vector: "vector",
-    lake: "lake",
+  .addConditionalEdges("router", (state: State) => state.route, {
+    plan: "plan",
+    clarify: "clarify",
+    debug: "debug",
     chat: "chat",
   })
+  .addConditionalEdges("plan", afterPlan, {
+    synthesize: "synthesize",
+    [END]: END,
+  })
 
-  .addEdge("graph", END)
-  .addEdge("rdb", END)
-  .addEdge("vector", END)
-  .addEdge("lake", END)
+  .addEdge("clarify", END)
+  .addEdge("synthesize", END)
+  .addEdge("debug", END)
   .addEdge("chat", END)
 
   .compile();
