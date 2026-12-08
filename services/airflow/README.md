@@ -152,12 +152,33 @@ DAG 가 실행된다는 컨셉만 볼 수 있고 다른 DAG 를 만들어 해볼
 | Idempotency   | 동일한 작업을 반복해도 결과가 중복되지 않도록 설계 |
 | Data Quality  | 적재 전 데이터 유효성 검증                         |
 
+### 4-3. PDF 임베딩 적재 (`pdf_ingest` DAG)
+
+SeaweedFS `s3://docs/incoming/` 에 올라온 PDF를 **1분마다 확인**해 **Docling(OCR) → 청킹 → bge-m3 임베딩 → Qdrant** 로 적재합니다. 처리가 끝나면 `processed/`, 실패하면 `failed/` 로 옮깁니다.
+
+> 📄 **자세한 설명: [docs/pdf_ingest.md](docs/pdf_ingest.md)** (주기·태스크·Pool 관계, 처리 속도 조절, 실패 처리, 실행 방법)
+
+헷갈리기 쉬운 세 가지 설정:
+
+| 설정 | 정하는 것 | 값 |
+| --- | --- | --- |
+| `schedule` | `incoming/` 을 **확인**하는 간격 (1분에 1개 처리가 아님) | 1분 |
+| Pool `pdf_ocr` | 동시에 **처리**하는 파일 수 (태스크 1개 ≈ 메모리 1.5GB). UI에서 조절 | 1 |
+| `max_active_runs` | 동시에 도는 DAG 실행 수 (올리면 중복 처리 발생) | 1 고정 |
+
+한 번 실행되면 `incoming/` 의 파일 **전부**가 태스크(파일 1개 = 태스크 1개)로 만들어지고, Pool 슬롯 수만큼씩 독립적으로 처리됩니다.
+
 ## 5. 프로젝트 디렉터리 구조
 
 ```text
 airflow/
 ├── dags/
-│   └── hello_world.py
+│   ├── hello_world.py
+│   └── pdf_ingest.py       # PDF → Qdrant 임베딩 적재
+├── docs/
+│   └── pdf_ingest.md       # pdf_ingest DAG 상세 설명
+├── scripts/
+│   └── download_models.py  # 이미지 빌드 시 OCR/레이아웃 모델 다운로드
 │
 ├── logs/
 ├── plugins/

@@ -1,0 +1,14 @@
+# Airflow 커스텀 이미지에 추가로 설치하는 패키지 (Dockerfile에서 사용)
+#
+# - airflow 기본 이미지에 이미 있는 것: S3Hook(amazon provider), PostgresHook, boto3, requests
+# - 아래 버전은 이미지 빌드 시 실제 동작을 확인한 버전으로 고정한다.
+#   (Docling은 마이너 버전마다 옵션 이름이 바뀌는 경우가 있어 고정이 안전하다)
+
+# PDF 파싱 + 청킹 (레이아웃 분석, 표 구조 인식, OCR 파이프라인 포함)
+docling==2.157.0
+
+# Docling이 사용할 OCR 엔진. 한국어(ko) 인식 모델을 지원한다.
+easyocr==1.7.2
+
+# 벡터 DB 클라이언트
+qdrant-client==1.20.0
