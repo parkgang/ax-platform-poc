@@ -6,7 +6,6 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: postgres
-    # Debezium CDC를 위해 PostgreSQL Logical Replication 활성화
     command:
       - postgres
       - -c
@@ -21,26 +20,27 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
-
-  webhook-echo:
-    image: mendhak/http-https-echo:latest
-    container_name: cdc-echo
-    ports:
-      - "8080:8080"
+    networks:
+      - cdc-network
 
   debezium-server:
-    image: quay.io/debezium/server:latest
+    # Iceberg Sink는 별도 커뮤니티 프로젝트인 debezium-server-iceberg에서 제공하기 때문에 해당 이미지 사용해야함
+    image: ghcr.io/memiiso/debezium-server-iceberg:1.3.0.final
     container_name: cdc-debezium
     depends_on:
       postgres_main:
         condition: service_healthy
-      webhook-echo:
-        condition: service_started
     restart: on-failure
     volumes:
       - ./conf:/debezium/config:ro
       - debezium-data:/debezium/data
+    networks:
+      - cdc-network
 
 volumes:
   pg-cdc-data:
   debezium-data:
+
+networks:
+  cdc-network:
+    external: true

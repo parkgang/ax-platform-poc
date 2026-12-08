@@ -10,6 +10,8 @@ services:
       - "8333:8333"
     volumes:
       - seaweedfs_data:/data
+    networks:
+      - cdc-network
 
   iceberg-rest:
     image: tabulario/iceberg-rest:1.6.0
@@ -28,6 +30,8 @@ services:
 
       CATALOG_S3_ENDPOINT: http://seaweedfs:8333
       CATALOG_S3_PATH__STYLE__ACCESS: "true"
+    networks:
+      - cdc-network
 
   trino:
     image: trinodb/trino:484
@@ -38,6 +42,12 @@ services:
       - iceberg-rest
     volumes:
       - ./trino/iceberg.properties:/etc/trino/catalog/iceberg.properties
+    networks:
+      - cdc-network
 
 volumes:
   seaweedfs_data:
+
+networks:
+  cdc-network:
+    external: true
