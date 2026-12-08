@@ -222,22 +222,28 @@ from pii_masking import mask_rows
 rows = mask_rows(table_name, rows)  # rows: list[dict], 새 list 를 돌려줌
 ```
 
+### 4-3. PDF 임베딩 파이프라인 (`pdf_embedding_pipeline` DAG)
 
-### 4-3. PDF 임베딩 적재 (`pdf_ingest` DAG)
+SeaweedFS `s3://pdf/` 에 올라온 PDF를 **2분마다** 확인해 PostgreSQL 작업 큐(`consumer` DB의 `pdf` 스키마)에 등록합니다. **파싱·임베딩은 Airflow가 하지 않고** `pdf-embedding-worker` 컨테이너들이 큐에서 작업을 가져가 처리합니다 (Docling 한국어 OCR → 청킹 → BGE-M3 → Qdrant `documents` + Iceberg `pdf.document_chunks`).
 
-SeaweedFS `s3://docs/incoming/` 에 올라온 PDF를 **1분마다 확인**해 **Docling(OCR) → 청킹 → bge-m3 임베딩 → Qdrant** 로 적재합니다. 처리가 끝나면 `processed/`, 실패하면 `failed/` 로 옮깁니다.
+> 📄 **Worker·테이블·재처리·한글 파싱 상세: [services/pdf-embedding/README.md](../pdf-embedding/README.md)**
 
-> 📄 **자세한 설명: [docs/pdf_ingest.md](docs/pdf_ingest.md)** (주기·태스크·Pool 관계, 처리 속도 조절, 실패 처리, 실행 방법)
+```text
+scan_storage ──> register_batch[배치] ──┐
+     └─────────> sync_deletions ───────┴──> requeue_jobs ──> report_status
+```
 
-헷갈리기 쉬운 세 가지 설정:
+| Task | 하는 일 |
+| --- | --- |
+| `scan_storage` | 버킷 목록을 임시 테이블에 COPY 해서 DB와 비교 → 신규/변경(ETag)/삭제 파일을 찾고, 신규·변경을 100개씩 배치로 나눔 |
+| `register_batch` | **배치 1개 = 태스크 1개** (PDF 1개 = 태스크 1개가 아님). SHA-256 계산 → `pdf.documents` 등록(같은 내용이면 `DUPLICATE`) → `pdf.document_jobs` 작업 생성 |
+| `sync_deletions` | 버킷에서 사라진 문서를 `DELETED` 로 바꾸고 삭제 작업(Qdrant·Iceberg 정리) 생성 |
+| `requeue_jobs` | 수동 실행 옵션 `reprocess`: `failed`(실패 재처리) / `reembed`(임베딩 모델 변경 후) / `reindex_all` |
+| `report_status` | 문서·작업 상태, 살아 있는 Worker, 최근 실패를 로그로 출력. 대기 작업이 있는데 Worker 가 없으면 경고 |
 
-| 설정 | 정하는 것 | 값 |
-| --- | --- | --- |
-| `schedule` | `incoming/` 을 **확인**하는 간격 (1분에 1개 처리가 아님) | 1분 |
-| Pool `pdf_ocr` | 동시에 **처리**하는 파일 수 (태스크 1개 ≈ 메모리 1.5GB). UI에서 조절 | 1 |
-| `max_active_runs` | 동시에 도는 DAG 실행 수 (올리면 중복 처리 발생) | 1 고정 |
-
-한 번 실행되면 `incoming/` 의 파일 **전부**가 태스크(파일 1개 = 태스크 1개)로 만들어지고, Pool 슬롯 수만큼씩 독립적으로 처리됩니다.
+- 처리량은 Worker 수로 늘립니다: `docker compose up -d --scale pdf-embedding-worker=3`
+- Worker 가 죽으면 lease(5분)가 만료된 뒤 다른 Worker 가 이어받고, 실패한 작업은 backoff 후 최대 3번 재시도합니다.
+- 접속 정보·배치 크기는 `PDF_PIPELINE_*` 환경변수로 바꿀 수 있습니다 (기본값은 DAG 파일 상단).
 
 ## 5. 프로젝트 디렉터리 구조
 
@@ -246,18 +252,13 @@ airflow/
 ├── dags/
 │   ├── hello_world.py
 │   ├── cdc_iceberg_to_consumer.py  # Iceberg → 마스킹 → consumer 동기화
-│   ├── pii_masking.py      # 개인정보 마스킹 (컬럼 이름 기준)
-│   └── pdf_ingest.py       # PDF → Qdrant 임베딩 적재
-├── docs/
-│   └── pdf_ingest.md       # pdf_ingest DAG 상세 설명
-├── scripts/
-│   └── download_models.py  # 이미지 빌드 시 OCR/레이아웃 모델 다운로드
+│   ├── pii_masking.py              # 개인정보 마스킹 (컬럼 이름 기준)
+│   └── pdf_embedding_pipeline.py   # PDF 탐색·등록·작업 생성 (처리는 services/pdf-embedding Worker)
 │
 ├── logs/
 ├── plugins/
 ├── config/
 │
-├── Dockerfile
 ├── docker-compose.yaml
 └── .env
 ```

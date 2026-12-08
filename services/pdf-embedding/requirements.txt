@@ -1,0 +1,16 @@
+# PDF 임베딩 Worker 의존성
+# Docling 은 마이너 버전마다 옵션 이름이 바뀌는 경우가 있어 버전을 고정한다.
+
+# PDF 파싱(레이아웃·표·OCR) + 구조 기반 청킹
+docling==2.157.0
+# Docling 이 사용할 OCR 엔진 (한국어 ko 인식 모델 지원)
+easyocr==1.7.2
+
+# 임베딩 (EMBEDDING_BACKEND=sentence_transformers 일 때만 사용. 기본값 ollama 는 HTTP 호출)
+sentence-transformers==6.3.0
+
+# 저장소
+qdrant-client==1.20.0
+pyiceberg[pyarrow]==0.12.0
+psycopg[binary]==3.3.10
+boto3==1.44.20
