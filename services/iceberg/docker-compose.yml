@@ -1,0 +1,43 @@
+services:
+  seaweedfs:
+    image: chrislusf/seaweedfs:latest
+    container_name: iceberg-seaweedfs
+    command: server -dir=/data -s3 -s3.port=8333
+    ports:
+      - "9333:9333"
+      - "8080:8080"
+      - "8888:8888"
+      - "8333:8333"
+    volumes:
+      - seaweedfs_data:/data
+
+  iceberg-rest:
+    image: tabulario/iceberg-rest:1.6.0
+    container_name: iceberg-rest
+    ports:
+      - "8181:8181"
+    depends_on:
+      - seaweedfs
+    environment:
+      AWS_ACCESS_KEY_ID: admin
+      AWS_SECRET_ACCESS_KEY: password
+      AWS_REGION: us-east-1
+
+      CATALOG_WAREHOUSE: s3://warehouse/
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+
+      CATALOG_S3_ENDPOINT: http://seaweedfs:8333
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+
+  trino:
+    image: trinodb/trino:484
+    container_name: iceberg-trino
+    ports:
+      - "8081:8080"
+    depends_on:
+      - iceberg-rest
+    volumes:
+      - ./trino/iceberg.properties:/etc/trino/catalog/iceberg.properties
+
+volumes:
+  seaweedfs_data:
