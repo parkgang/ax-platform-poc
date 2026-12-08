@@ -5,6 +5,11 @@ import {
   ComposerAttachments,
   UserMessageAttachments,
 } from "@/components/assistant-ui/elements/attachment.aui";
+import {
+  ExplorationTrace,
+  parseExplorationTrace,
+  stripExplorationTrace,
+} from "@/components/assistant-ui/elements/exploration-trace";
 import { File, getFileHref } from "@/components/assistant-ui/elements/file";
 import { ThreadFollowupSuggestions } from "@/components/assistant-ui/elements/follow-up-suggestions.aui";
 import { Image as MessageImage } from "@/components/assistant-ui/elements/image";
@@ -69,6 +74,7 @@ import {
   createContext,
   useContext,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentType,
@@ -716,6 +722,19 @@ const MessageError: FC = () => {
   );
 };
 
+/** 탐색 과정(🔎 ...)으로 시작하는 텍스트는 흐름 카드로, 나머지는 Markdown 으로 */
+const AssistantText: FC = () => {
+  const text = useAuiState((s) => (s.part.type === "text" ? s.part.text : ""));
+  const trace = useMemo(() => parseExplorationTrace(text), [text]);
+  if (!trace) return <MarkdownText />;
+  return (
+    <>
+      <ExplorationTrace trace={trace} />
+      {trace.rest && <MarkdownText preprocess={stripExplorationTrace} />}
+    </>
+  );
+};
+
 const AssistantMessage: FC = () => {
   const {
     Indicator,
@@ -776,7 +795,7 @@ const AssistantMessage: FC = () => {
                 );
               }
               case "text":
-                return <MarkdownText />;
+                return <AssistantText />;
               case "reasoning":
                 return <Reasoning {...part} />;
               case "tool-call":

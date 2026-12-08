@@ -21,6 +21,8 @@ import { cn } from "@/lib/utils";
 type MarkdownTextProps = Partial<TextMessagePartProps> & {
   components?: Parameters<typeof memoizeMarkdownComponents>[0];
   componentsByLanguage?: MarkdownTextPrimitiveProps["componentsByLanguage"];
+  /** 렌더링 전에 텍스트를 바꾼다. 매 렌더 새 함수를 넘기지 말고 모듈 상수를 쓴다 */
+  preprocess?: MarkdownTextPrimitiveProps["preprocess"];
 };
 
 const isShallowEqual = (
@@ -46,6 +48,7 @@ const useShallowStable = <T extends Record<string, unknown> | undefined>(
 const MarkdownTextImpl: FC<MarkdownTextProps> = ({
   components,
   componentsByLanguage,
+  preprocess,
 }) => {
   const stableComponents = useShallowStable(components);
   const stableComponentsByLanguage = useShallowStable(componentsByLanguage);
@@ -63,6 +66,7 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
       className="aui-md"
       components={markdownComponents}
       componentsByLanguage={stableComponentsByLanguage}
+      preprocess={preprocess}
       defer
     />
   );
