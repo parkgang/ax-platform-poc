@@ -66,7 +66,9 @@ ICEBERG_CATALOG = "iceberg"
 ICEBERG_SCHEMA = os.getenv("CDC_SYNC_ICEBERG_SCHEMA", "cdc")
 
 # Iceberg REST 카탈로그: 테이블의 PK(identifier field)는 Trino 로는 안 보여서 카탈로그에서 직접 읽는다.
-ICEBERG_REST_URL = os.getenv("CDC_SYNC_ICEBERG_REST_URL", "http://iceberg-rest:8181")
+ICEBERG_REST_URL = os.getenv(
+    "CDC_SYNC_ICEBERG_REST_URL", "http://iceberg-rest:8181"
+)
 
 # Debezium 테이블 이름 규칙: <topic.prefix>_<schema>_<table>  →  consumer 에는 <table> 이름으로 만든다
 TABLE_PREFIX = "cdc_public_"
@@ -94,7 +96,9 @@ def _trino_query(sql: str) -> tuple[list[str], list[list]]:
     값은 JSON 으로 오므로 date/timestamp 는 문자열이다 → PostgreSQL 이 컬럼 타입에 맞춰 해석한다.
     """
     headers = {"X-Trino-User": TRINO_USER}
-    response = requests.post(f"{TRINO_URL}/v1/statement", data=sql, headers=headers, timeout=60)
+    response = requests.post(
+        f"{TRINO_URL}/v1/statement", data=sql, headers=headers, timeout=60
+    )
     response.raise_for_status()
     payload = response.json()
 
@@ -102,7 +106,9 @@ def _trino_query(sql: str) -> tuple[list[str], list[list]]:
     rows: list[list] = []
     while True:
         if "error" in payload:
-            raise RuntimeError(f"Trino 쿼리 실패: {payload['error'].get('message')}\nSQL: {sql}")
+            raise RuntimeError(
+                f"Trino 쿼리 실패: {payload['error'].get('message')}\nSQL: {sql}"
+            )
         if not columns and "columns" in payload:
             columns = [c["name"] for c in payload["columns"]]
         rows.extend(payload.get("data", []))
@@ -129,7 +135,11 @@ def _iceberg_primary_key(iceberg_table: str) -> list[str]:
     response.raise_for_status()
     metadata = response.json()["metadata"]
 
-    schema = next(s for s in metadata["schemas"] if s["schema-id"] == metadata["current-schema-id"])
+    schema = next(
+        s
+        for s in metadata["schemas"]
+        if s["schema-id"] == metadata["current-schema-id"]
+    )
     names_by_id = {f["id"]: f["name"] for f in schema["fields"]}
     return [names_by_id[i] for i in schema.get("identifier-field-ids", [])]
 
@@ -175,7 +185,9 @@ def _ensure_table(cur, table: str, columns: list[dict], pk: list[str]) -> None:
     column_sql = [f"{_q(c['name'])} {c['pg_type']}" for c in columns]
     if pk:
         column_sql.append(f"PRIMARY KEY ({', '.join(_q(k) for k in pk)})")
-    cur.execute(f"CREATE TABLE IF NOT EXISTS {full_name} ({', '.join(column_sql)})")
+    cur.execute(
+        f"CREATE TABLE IF NOT EXISTS {full_name} ({', '.join(column_sql)})"
+    )
 
     cur.execute(
         "SELECT column_name FROM information_schema.columns WHERE table_schema = %s AND table_name = %s",
@@ -185,7 +197,9 @@ def _ensure_table(cur, table: str, columns: list[dict], pk: list[str]) -> None:
     for c in columns:
         if c["name"] not in existing:
             print(f"컬럼 추가: {table}.{c['name']} ({c['pg_type']})")
-            cur.execute(f"ALTER TABLE {full_name} ADD COLUMN {_q(c['name'])} {c['pg_type']}")
+            cur.execute(
+                f"ALTER TABLE {full_name} ADD COLUMN {_q(c['name'])} {c['pg_type']}"
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -203,6 +217,8 @@ def _ensure_table(cur, table: str, columns: list[dict], pk: list[str]) -> None:
     # 두 실행이 같은 테이블에 동시에 쓰지 않도록 한 번에 하나씩만
     max_active_runs=1,
     default_args={"retries": 1, "retry_delay": timedelta(minutes=1)},
+    # 기본 활성화
+    is_paused_upon_creation=False,
     tags=["cdc", "iceberg", "pii", "consumer"],
 )
 def cdc_iceberg_to_consumer():
@@ -210,15 +226,13 @@ def cdc_iceberg_to_consumer():
     @task
     def list_tables() -> list[dict]:
         """동기화할 Iceberg 테이블 목록과 각 테이블의 컬럼·PK 정보를 모은다."""
-        _, rows = _trino_query(
-            f"""
+        _, rows = _trino_query(f"""
             SELECT table_name, column_name, data_type
             FROM {ICEBERG_CATALOG}.information_schema.columns
             WHERE table_schema = '{ICEBERG_SCHEMA}'
               AND table_name LIKE '{TABLE_PREFIX}%'
             ORDER BY table_name, ordinal_position
-            """
-        )
+            """)
 
         tables: dict[str, dict] = {}
         for iceberg_table, column, data_type in rows:
@@ -234,14 +248,18 @@ def cdc_iceberg_to_consumer():
             if column.startswith(META_PREFIX):
                 info["meta_columns"].append(column)
             else:
-                info["columns"].append({"name": column, "pg_type": _pg_type(data_type)})
+                info["columns"].append(
+                    {"name": column, "pg_type": _pg_type(data_type)}
+                )
 
         for info in tables.values():
             info["pk"] = _iceberg_primary_key(info["iceberg_table"])
 
         result = sorted(tables.values(), key=lambda t: t["table"])
         for t in result:
-            print(f"{t['table']}: 컬럼 {len(t['columns'])}개, PK={t['pk'] or '(없음 → 전체 교체)'}")
+            print(
+                f"{t['table']}: 컬럼 {len(t['columns'])}개, PK={t['pk'] or '(없음 → 전체 교체)'}"
+            )
         return result
 
     @task(
@@ -261,18 +279,25 @@ def cdc_iceberg_to_consumer():
         source = f"{ICEBERG_CATALOG}.{ICEBERG_SCHEMA}.{_q(table_info['iceberg_table'])}"
 
         # 삭제 표시: __deleted = 'true' 또는 __op = 'd'
-        deleted_expr = " OR ".join(
-            expr
-            for col, expr in [
-                ("__deleted", "coalesce(__deleted, 'false') = 'true'"),
-                ("__op", "coalesce(__op, '') = 'd'"),
-            ]
-            if col in meta
-        ) or "false"
+        deleted_expr = (
+            " OR ".join(
+                expr
+                for col, expr in [
+                    ("__deleted", "coalesce(__deleted, 'false') = 'true'"),
+                    ("__op", "coalesce(__op, '') = 'd'"),
+                ]
+                if col in meta
+            )
+            or "false"
+        )
 
         if pk:
             # upsert 모드라 보통 PK 당 1행이지만, 혹시 여러 버전이 있어도 가장 최근 변경만 쓴다
-            order_by = "__source_ts_ns DESC NULLS LAST" if "__source_ts_ns" in meta else "1"
+            order_by = (
+                "__source_ts_ns DESC NULLS LAST"
+                if "__source_ts_ns" in meta
+                else "1"
+            )
             sql = f"""
                 SELECT {select_cols}, is_deleted FROM (
                     SELECT {select_cols},
@@ -298,7 +323,9 @@ def cdc_iceberg_to_consumer():
             else:
                 live.append(record)
 
-        print(f"{table_info['table']}: 살아 있는 행 {len(live)}개, 삭제된 행 {len(deleted_keys)}개")
+        print(
+            f"{table_info['table']}: 살아 있는 행 {len(live)}개, 삭제된 행 {len(deleted_keys)}개"
+        )
         return {**table_info, "rows": live, "deleted_keys": deleted_keys}
 
     @task(map_index_template="{{ cdc_table }}")
@@ -346,7 +373,8 @@ def cdc_iceberg_to_consumer():
                 # PK 기준 upsert: 있으면 PK 외 컬럼을 덮어쓰고, 없으면 새로 넣는다
                 non_pk = [n for n in names if n not in pk]
                 on_conflict = (
-                    "DO UPDATE SET " + ", ".join(f"{_q(n)} = EXCLUDED.{_q(n)}" for n in non_pk)
+                    "DO UPDATE SET "
+                    + ", ".join(f"{_q(n)} = EXCLUDED.{_q(n)}" for n in non_pk)
                     if non_pk
                     else "DO NOTHING"
                 )
@@ -359,13 +387,21 @@ def cdc_iceberg_to_consumer():
                 # 원본에서 지워진 행은 consumer 에서도 지운다
                 if data["deleted_keys"]:
                     where = " AND ".join(f"{_q(k)} = %s" for k in pk)
-                    cur.executemany(f"DELETE FROM {full_name} WHERE {where}", data["deleted_keys"])
-                print(f"{table}: upsert {len(values)}행, 삭제 {len(data['deleted_keys'])}행")
+                    cur.executemany(
+                        f"DELETE FROM {full_name} WHERE {where}",
+                        data["deleted_keys"],
+                    )
+                print(
+                    f"{table}: upsert {len(values)}행, 삭제 {len(data['deleted_keys'])}행"
+                )
             else:
                 # PK 가 없으면 upsert 기준이 없으므로 전체 교체
                 cur.execute(f"TRUNCATE {full_name}")
                 if values:
-                    cur.executemany(f"INSERT INTO {full_name} ({col_list}) VALUES ({placeholders})", values)
+                    cur.executemany(
+                        f"INSERT INTO {full_name} ({col_list}) VALUES ({placeholders})",
+                        values,
+                    )
                 print(f"{table}: PK 없음 → 전체 교체 {len(values)}행")
 
     # 테이블마다 extract → mask_pii → load 가 한 줄로 이어진다

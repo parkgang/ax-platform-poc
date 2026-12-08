@@ -71,7 +71,9 @@ PROCESSED_PREFIX = "processed/"
 FAILED_PREFIX = "failed/"
 
 # 임베딩 (Ollama) / 벡터 DB (Qdrant)
-OLLAMA_URL = os.getenv("PDF_INGEST_OLLAMA_URL", "http://host.docker.internal:11434")
+OLLAMA_URL = os.getenv(
+    "PDF_INGEST_OLLAMA_URL", "http://host.docker.internal:11434"
+)
 EMBED_MODEL = os.getenv("PDF_INGEST_EMBED_MODEL", "bge-m3")
 QDRANT_URL = os.getenv("PDF_INGEST_QDRANT_URL", "http://qdrant:6333")
 COLLECTION = os.getenv("PDF_INGEST_COLLECTION", "pdf_documents")
@@ -86,7 +88,13 @@ EMBED_BATCH_SIZE = 16
 OCR_POOL = "pdf_ocr"
 
 # 검색 시 필터로 자주 쓸 payload 필드 → Qdrant에 keyword 인덱스를 만든다
-INDEXED_PAYLOAD_FIELDS = ["source", "doc_id", "doc_type", "owner_type", "owner_id"]
+INDEXED_PAYLOAD_FIELDS = [
+    "source",
+    "doc_id",
+    "doc_type",
+    "owner_type",
+    "owner_id",
+]
 
 
 # ---------------------------------------------------------------------------
@@ -102,7 +110,10 @@ def _build_converter():
     - artifacts_path: 이미지 빌드 때 미리 받아둔 모델 폴더. 런타임 다운로드를 하지 않는다.
     """
     from docling.datamodel.base_models import InputFormat
-    from docling.datamodel.pipeline_options import EasyOcrOptions, PdfPipelineOptions
+    from docling.datamodel.pipeline_options import (
+        EasyOcrOptions,
+        PdfPipelineOptions,
+    )
     from docling.document_converter import DocumentConverter, PdfFormatOption
 
     pipeline_options = PdfPipelineOptions(
@@ -249,7 +260,11 @@ def _process_pdf(local_path: Path, file_name: str) -> int:
     #    "이 조각이 문서의 어느 부분인지"까지 임베딩에 담기게 한다.
     chunker = _build_chunker()
     chunks = [
-        {"index": i, "text": chunker.contextualize(chunk), "pages": _page_numbers(chunk)}
+        {
+            "index": i,
+            "text": chunker.contextualize(chunk),
+            "pages": _page_numbers(chunk),
+        }
         for i, chunk in enumerate(chunker.chunk(document))
     ]
     chunks = [c for c in chunks if c["text"].strip()]
@@ -283,7 +298,11 @@ def _process_pdf(local_path: Path, file_name: str) -> int:
         collection_name=COLLECTION,
         points_selector=FilterSelector(
             filter=Filter(
-                must=[FieldCondition(key="source", match=MatchValue(value=file_name))]
+                must=[
+                    FieldCondition(
+                        key="source", match=MatchValue(value=file_name)
+                    )
+                ]
             )
         ),
         wait=True,
@@ -292,7 +311,9 @@ def _process_pdf(local_path: Path, file_name: str) -> int:
     points = [
         PointStruct(
             # 같은 파일·같은 청크 번호는 항상 같은 ID → 재처리해도 중복이 생기지 않음
-            id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{file_name}:{chunk['index']}")),
+            id=str(
+                uuid.uuid5(uuid.NAMESPACE_URL, f"{file_name}:{chunk['index']}")
+            ),
             vector=vector,
             payload={
                 **base_payload,
@@ -324,6 +345,8 @@ def _process_pdf(local_path: Path, file_name: str) -> int:
     # DAG 실행은 항상 1개만. 이전 실행이 처리 중이면 다음 1분 주기는 끝날 때까지 기다린다.
     # → 두 실행이 같은 파일을 동시에 집어가 중복 처리하는 일을 막는다. (2 이상으로 올리지 말 것)
     max_active_runs=1,
+    # 기본 활성화
+    is_paused_upon_creation=False,
     tags=["rag", "pdf", "qdrant"],
 )
 def pdf_ingest():
