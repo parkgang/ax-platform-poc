@@ -49,10 +49,8 @@ x-airflow-common:
   # In order to add custom dependencies or upgrade provider distributions you can use your extended image.
   # Comment the image line, place your Dockerfile in the directory where you placed the docker-compose.yaml
   # and uncomment the "build" line below, Then run `docker-compose build` to build the images.
-  # PDF 임베딩용 커스텀 이미지 (공식 이미지 + Docling/OCR/qdrant-client + 모델). Dockerfile 참고.
-  # build 와 image 를 같이 두면 Dockerfile로 빌드한 결과에 image 이름이 태그로 붙는다.
-  image: ${AIRFLOW_IMAGE_NAME:-ax-airflow-pdf:3.4.0}
-  build: .
+  image: ${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.0}
+  # build: .
   env_file:
     - ${ENV_FILE_PATH:-.env}
   environment:
@@ -78,28 +76,12 @@ x-airflow-common:
     _PIP_ADDITIONAL_REQUIREMENTS: ${_PIP_ADDITIONAL_REQUIREMENTS:-}
     # The following line can be used to set a custom config file, stored in the local config folder
     AIRFLOW_CONFIG: '/opt/airflow/config/airflow.cfg'
-
-    # ---- pdf_ingest DAG 설정 (dags/pdf_ingest.py) ----
-    # Airflow Connection을 환경변수로 등록 (AIRFLOW_CONN_<ID> → conn_id 는 소문자 <id>)
-    # SeaweedFS S3: path-style 주소 필수 (버킷명을 호스트명에 붙이는 방식은 SeaweedFS에서 동작하지 않음)
-    AIRFLOW_CONN_SEAWEEDFS_S3: '{"conn_type": "aws", "login": "admin", "password": "password", "extra": {"endpoint_url": "http://iceberg-seaweedfs:8333", "region_name": "us-east-1", "config_kwargs": {"s3": {"addressing_style": "path"}}}}'
-    # 원본 업무 DB: documents 테이블(문서 등록부)에서 PDF 메타데이터 조회
-    AIRFLOW_CONN_UNIVERSITY_DB: 'postgresql://postgres:postgres@cdc-postgres-main:5432/postgres'
-    PDF_INGEST_BUCKET: docs
-    PDF_INGEST_QDRANT_URL: http://qdrant:6333
-    PDF_INGEST_COLLECTION: pdf_documents
-    # 컨테이너 안에서 호스트(Mac)의 Ollama에 접근하는 주소
-    PDF_INGEST_OLLAMA_URL: http://host.docker.internal:11434
-    PDF_INGEST_EMBED_MODEL: bge-m3
   volumes:
     - ${AIRFLOW_PROJ_DIR:-.}/dags:/opt/airflow/dags
     - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
     - ${AIRFLOW_PROJ_DIR:-.}/config:/opt/airflow/config
     - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins
   user: "${AIRFLOW_UID:-50000}:0"
-  # Linux Docker에서도 host.docker.internal(호스트의 Ollama)로 접근할 수 있게 한다 (Mac은 기본 지원)
-  extra_hosts:
-    - "host.docker.internal:host-gateway"
   depends_on:
     &airflow-common-depends-on
     airflow-redis:
