@@ -183,7 +183,7 @@ docker compose logs -f
 초기 데이터를 Neo4j에 적재합니다.
 
 ```bash
-docker compose exec api python scripts/init_ontology.py
+docker compose exec ontology-api python scripts/init_ontology.py
 ```
 
 정상적으로 실행되면 Company, Job, Skill, Course 노드와 관계가 생성됩니다.
@@ -365,7 +365,7 @@ RETURN n
 ### API 로그 확인
 
 ```bash
-docker compose logs -f api
+docker compose logs -f ontology-api
 ```
 
 ### Neo4j 로그 확인
