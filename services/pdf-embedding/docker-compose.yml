@@ -1,0 +1,92 @@
+# PDF 임베딩 Worker (Airflow DAG pdf_embedding_pipeline 이 만든 작업을 처리)
+#
+# 루트 compose.yaml 에서 include 해서 쓴다. postgres-consumer / seaweedfs / iceberg-rest / qdrant 에 의존하므로
+# 이 파일만 단독으로 올릴 수는 없다.
+#
+#   make up                                                   # 전체 기동 (worker 1개)
+#   docker compose up -d --scale pdf-embedding-worker=3       # worker 수평 확장
+#   PDF_WORKER_REPLICAS=3 make up                             # 같은 효과 (기본 개수 변경)
+#
+# 임베딩은 기본적으로 호스트(Mac)의 Ollama bge-m3 를 쓴다:  ollama pull bge-m3
+
+x-pdf-embedding-common: &pdf-embedding-common
+  build: .
+  image: ax-pdf-embedding:local
+  environment: &pdf-embedding-env
+    PDF_DATABASE_URL: postgresql://admin:password123@postgres-consumer:5432/consumer
+    S3_ENDPOINT: http://iceberg-seaweedfs:8333
+    S3_ACCESS_KEY: admin
+    S3_SECRET_KEY: password
+    PDF_BUCKET: pdf
+    PDF_ARTIFACT_BUCKET: pdf-artifacts
+    ICEBERG_REST_URL: http://iceberg-rest:8181
+    QDRANT_URL: http://qdrant:6333
+    QDRANT_COLLECTION: documents
+    # 청킹 (토큰 기준, bge-m3 토크나이저)
+    CHUNK_SIZE: ${PDF_CHUNK_SIZE:-1000}
+    CHUNK_OVERLAP: ${PDF_CHUNK_OVERLAP:-150}
+    # 임베딩: ollama(호스트 Ollama) / sentence_transformers(컨테이너 안에서 CPU·GPU 계산)
+    EMBEDDING_BACKEND: ${PDF_EMBEDDING_BACKEND:-ollama}
+    EMBEDDING_MODEL: BAAI/bge-m3
+    EMBEDDING_VERSION: ${PDF_EMBEDDING_VERSION:-1}
+    EMBEDDING_BATCH_SIZE: ${PDF_EMBEDDING_BATCH_SIZE:-16}
+    OLLAMA_URL: http://host.docker.internal:11434
+    OLLAMA_MODEL: bge-m3
+    OCR_LANGS: ko,en
+  extra_hosts:
+    # Linux Docker 에서도 host.docker.internal(호스트 Ollama)로 접근 (Mac 은 기본 지원)
+    - "host.docker.internal:host-gateway"
+
+services:
+  # 작업 DB 스키마(pdf.*), 버킷(pdf, pdf-artifacts), Iceberg 테이블(pdf.document_chunks) 준비. 1회성.
+  pdf-embedding-init:
+    <<: *pdf-embedding-common
+    container_name: pdf-embedding-init
+    command: ["python", "-m", "app.init"]
+    environment:
+      <<: *pdf-embedding-env
+      # 시드 PDF: 기동할 때 이 폴더의 PDF 를 s3://pdf/seed/ 로 올린다 (같은 파일은 건너뜀)
+      # 파일은 qdrant 실습 폴더에 그대로 두고 읽기 전용으로 마운트한다. 끄려면 PDF_SEED_DIR 을 비운다.
+      PDF_SEED_DIR: /seed/pdf
+      PDF_SEED_PREFIX: seed/
+    volumes:
+      - ../qdrant/data/pdf:/seed/pdf:ro
+    depends_on:
+      postgres_consumer:
+        condition: service_started
+      seaweedfs-init:
+        condition: service_completed_successfully
+      iceberg-rest:
+        condition: service_healthy
+    restart: "no"
+
+  pdf-embedding-worker:
+    <<: *pdf-embedding-common
+    # container_name 을 두지 않는다 (--scale 로 여러 개 띄우기 위해)
+    command: ["python", "-m", "app.main"]
+    environment:
+      <<: *pdf-embedding-env
+      # 처리 중 heartbeat 가 lease 를 연장한다. Worker 가 죽으면 LEASE_SECONDS 뒤 다른 Worker 가 이어받는다.
+      LEASE_SECONDS: 300
+      HEARTBEAT_SECONDS: 30
+      JOB_TIMEOUT_SECONDS: 3600
+      POLL_INTERVAL_SECONDS: 5
+      RETRY_BACKOFF_SECONDS: 60
+      DOCLING_THREADS: 4
+    deploy:
+      replicas: ${PDF_WORKER_REPLICAS:-1}
+      # GPU 노드에서는 아래 주석을 풀고 torch CUDA 휠로 이미지를 빌드한다
+      # resources:
+      #   reservations:
+      #     devices:
+      #       - driver: nvidia
+      #         count: 1
+      #         capabilities: [gpu]
+    # SIGTERM 을 받으면 지금 처리 중인 PDF 를 끝내고 종료한다
+    stop_grace_period: 2m
+    depends_on:
+      pdf-embedding-init:
+        condition: service_completed_successfully
+      qdrant:
+        condition: service_started
+    restart: unless-stopped
