@@ -94,7 +94,7 @@ docker compose logs -f
 | 서비스               | 주소                  | 용도                |
 | -------------------- | --------------------- | ------------------- |
 | SeaweedFS Master     | http://localhost:9333 | Storage 관리        |
-| SeaweedFS Volume     | http://localhost:8080 | Volume 관리         |
+| SeaweedFS Volume     | http://localhost:8082 | Volume 관리         |
 | SeaweedFS Filer      | http://localhost:8888 | 파일 저장 상태 확인 |
 | SeaweedFS S3         | http://localhost:8333 | S3 API              |
 | Iceberg REST Catalog | http://localhost:8181 | Catalog API         |
@@ -102,7 +102,7 @@ docker compose logs -f
 
 ### 3.3 SeaweedFS Bucket 생성
 
-Iceberg 데이터를 저장할 `warehouse` Bucket을 생성합니다.
+`warehouse` Bucket은 `seaweedfs-init` 컨테이너가 기동 시 자동으로 생성합니다. 아래는 수동으로 생성하거나 확인할 때 사용하는 방법입니다.
 
 ```bash
 export AWS_ACCESS_KEY_ID=admin

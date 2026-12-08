@@ -23,8 +23,9 @@ services:
       timeout: 5s
       retries: 10
 
-  api:
+  ontology-api:
     build: .
+    image: ax-ontology-api:local
     container_name: ontology-api
     restart: unless-stopped
 
@@ -42,9 +43,27 @@ services:
     depends_on:
       neo4j:
         condition: service_healthy
+      # 초기 데이터가 적재된 뒤 API 기동
+      ontology-init:
+        condition: service_completed_successfully
 
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+  # 온톨로지 초기 데이터 적재 (MERGE 기반이라 반복 실행해도 안전)
+  ontology-init:
+    build: .
+    image: ax-ontology-api:local
+    container_name: ontology-init
+    command: ["python", "scripts/init_ontology.py"]
+    environment:
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: password123
+    depends_on:
+      neo4j:
+        condition: service_healthy
+    restart: "no"
 
 volumes:
   neo4j_data:

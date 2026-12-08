@@ -1,17 +1,38 @@
 services:
   seaweedfs:
-    image: chrislusf/seaweedfs:latest
+    image: chrislusf/seaweedfs:4.57
     container_name: iceberg-seaweedfs
-    command: server -dir=/data -s3 -s3.port=8333
+    # -ip: 다른 컨테이너가 접근할 주소, -ip.bind: healthcheck(localhost)도 접근 가능하도록
+    command: server -ip=seaweedfs -ip.bind=0.0.0.0 -dir=/data -s3 -s3.port=8333
     ports:
       - "9333:9333"
-      - "8080:8080"
+      # 8080은 airflow-apiserver가 사용하므로 volume 서버는 호스트 8082로 노출
+      - "8082:8080"
       - "8888:8888"
       - "8333:8333"
     volumes:
       - seaweedfs_data:/data
-    networks:
-      - cdc-network
+    healthcheck:
+      # S3 게이트웨이까지 떠야 버킷 생성/Iceberg 쓰기가 가능
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9333/cluster/status && nc -z localhost 8333"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # warehouse 버킷 생성 (1회성, 이미 있으면 무시)
+  seaweedfs-init:
+    image: chrislusf/seaweedfs:4.57
+    container_name: iceberg-seaweedfs-init
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    entrypoint: ["sh", "-c"]
+    command:
+      # 생성 결과와 무관하게, 최종적으로 버킷이 존재하면 성공 (재실행 시 이미 존재해도 OK)
+      - |
+        echo "s3.bucket.create -name warehouse" | weed shell -master=seaweedfs:9333
+        echo "s3.bucket.list" | weed shell -master=seaweedfs:9333 | grep -qw warehouse
+    restart: "no"
 
   iceberg-rest:
     image: tabulario/iceberg-rest:1.6.0
@@ -19,7 +40,8 @@ services:
     ports:
       - "8181:8181"
     depends_on:
-      - seaweedfs
+      seaweedfs-init:
+        condition: service_completed_successfully
     environment:
       AWS_ACCESS_KEY_ID: admin
       AWS_SECRET_ACCESS_KEY: password
@@ -30,8 +52,12 @@ services:
 
       CATALOG_S3_ENDPOINT: http://seaweedfs:8333
       CATALOG_S3_PATH__STYLE__ACCESS: "true"
-    networks:
-      - cdc-network
+    healthcheck:
+      # 이미지에 curl/wget이 없어 bash /dev/tcp로 확인
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8181 && printf 'GET /v1/config HTTP/1.0\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q 200"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
 
   trino:
     image: trinodb/trino:484
@@ -39,15 +65,10 @@ services:
     ports:
       - "8081:8080"
     depends_on:
-      - iceberg-rest
+      iceberg-rest:
+        condition: service_healthy
     volumes:
       - ./trino/iceberg.properties:/etc/trino/catalog/iceberg.properties
-    networks:
-      - cdc-network
 
 volumes:
   seaweedfs_data:
-
-networks:
-  cdc-network:
-    external: true

@@ -1,3 +1,7 @@
+# debezium은 iceberg 없이는 동작하지 않으므로 iceberg를 함께 포함
+include:
+  - ../iceberg/docker-compose.yml
+
 services:
   postgres_main:
     image: postgres:16
@@ -20,8 +24,6 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
-    networks:
-      - cdc-network
 
   debezium-server:
     # Iceberg Sink는 별도 커뮤니티 프로젝트인 debezium-server-iceberg에서 제공하기 때문에 해당 이미지 사용해야함
@@ -30,17 +32,14 @@ services:
     depends_on:
       postgres_main:
         condition: service_healthy
+      # Iceberg REST 카탈로그 + warehouse 버킷이 준비된 뒤 시작해야 함
+      iceberg-rest:
+        condition: service_healthy
     restart: on-failure
     volumes:
       - ./conf:/debezium/config:ro
       - debezium-data:/debezium/data
-    networks:
-      - cdc-network
 
 volumes:
   pg-cdc-data:
   debezium-data:
-
-networks:
-  cdc-network:
-    external: true
