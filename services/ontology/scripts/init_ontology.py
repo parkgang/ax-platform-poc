@@ -1,8 +1,13 @@
+from pathlib import Path
+
 from neo4j import GraphDatabase
 
 URI = "bolt://neo4j:7687"
 USERNAME = "neo4j"
 PASSWORD = "password123"
+
+# 대학교 데모 시드 (노드 175개, 관계 399개). 한 줄에 Cypher 문 하나, ';' 로 끝남
+UNIVERSITY_SEED = Path(__file__).parent / "seed" / "university.cypher"
 
 driver = GraphDatabase.driver(URI, auth=(USERNAME, PASSWORD))
 
@@ -129,8 +134,27 @@ def init_ontology(tx):
     """)
 
 
+def load_cypher_file(tx, path: Path):
+
+    # '//' 주석과 빈 줄을 건너뛰고 ';' 단위로 실행 (모두 MERGE 라서 반복 실행해도 중복 없음)
+    statements = [
+        line.strip().rstrip(";")
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("//")
+    ]
+
+    for statement in statements:
+        tx.run(statement)
+
+    return len(statements)
+
+
 with driver.session() as session:
     session.execute_write(init_ontology)
+
+    # 기존 직무/기술 예제는 FastAPI(/ask 등)가 사용하므로 그대로 두고, 대학교 데이터를 함께 적재
+    count = session.execute_write(load_cypher_file, UNIVERSITY_SEED)
+    print(f"University seed loaded: {count} statements")
 
 driver.close()
 

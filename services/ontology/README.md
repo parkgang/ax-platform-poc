@@ -188,6 +188,8 @@ docker compose exec api python scripts/init_ontology.py
 
 정상적으로 실행되면 Company, Job, Skill, Course 노드와 관계가 생성됩니다.
 
+이어서 `scripts/seed/university.cypher`의 대학교 데모 그래프(College, Department, Professor, Student, Course, Offering, Dorm, Document, ResearchTopic 등 노드 175개, 관계 399개)도 함께 적재됩니다. 이 데이터의 `Course`는 `id` 속성을 가지며 `Skill`과 연결되지 않으므로 기존 직무/기술 API 결과에는 섞이지 않습니다. 스크립트는 이미지에 포함되므로 파일을 바꾼 뒤에는 `docker compose up -d --build`로 다시 빌드해야 합니다.
+
 초기화 스크립트는 `MERGE`를 사용하므로 동일한 데이터를 반복 실행해도 중복 생성되지 않도록 구성합니다.
 
 ### 4) 서비스 접속
