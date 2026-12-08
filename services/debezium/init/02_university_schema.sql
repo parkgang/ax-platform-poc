@@ -4,11 +4,13 @@ CREATE TABLE departments (dept_id VARCHAR(4) PRIMARY KEY, name VARCHAR(50) NOT N
   college_id VARCHAR(4) NOT NULL REFERENCES colleges(college_id));
 CREATE TABLE professors (prof_id VARCHAR(4) PRIMARY KEY, name VARCHAR(30) NOT NULL,
   dept_id VARCHAR(4) NOT NULL REFERENCES departments(dept_id), position VARCHAR(20),
-  hire_date DATE NOT NULL, retire_date DATE, email VARCHAR(100));
+  hire_date DATE NOT NULL, retire_date DATE, email VARCHAR(100),
+  resident_no VARCHAR(14), phone VARCHAR(13));  -- 가짜 개인정보(마스킹 데모용)
 CREATE TABLE students (student_id VARCHAR(10) PRIMARY KEY, name VARCHAR(30) NOT NULL,
   dept_id VARCHAR(4) NOT NULL REFERENCES departments(dept_id),
   advisor_prof_id VARCHAR(4) REFERENCES professors(prof_id),
-  admission_year INTEGER NOT NULL, status VARCHAR(10) NOT NULL);
+  admission_year INTEGER NOT NULL, status VARCHAR(10) NOT NULL,
+  resident_no VARCHAR(14), phone VARCHAR(13));  -- 가짜 개인정보(마스킹 데모용)
 CREATE TABLE courses (course_id VARCHAR(8) PRIMARY KEY, name VARCHAR(50) NOT NULL,
   dept_id VARCHAR(4) NOT NULL REFERENCES departments(dept_id), credits INTEGER NOT NULL,
   prereq_course_id VARCHAR(8) REFERENCES courses(course_id));
