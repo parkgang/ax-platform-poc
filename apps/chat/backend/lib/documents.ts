@@ -4,7 +4,6 @@ import {
   type DocFilter,
   scrollDocs,
 } from "../datasources/vector";
-import { config } from "../datasources/config";
 import { paymentTermOf, type Term } from "./time";
 
 export type DocText = {
@@ -15,10 +14,7 @@ export type DocText = {
   text: string;
 };
 
-/**
- * 필터에 맞는 문서 본문을 문서 단위로 모은다.
- * 같은 문서가 두 컬렉션에 있으면 46개 문서가 모두 있고 표가 Markdown 인 documents 쪽을 쓴다.
- */
+/** 필터에 맞는 문서 본문을 문서 단위로 모은다. */
 export async function loadDocTexts(filter: DocFilter): Promise<DocText[]> {
   const chunks = await scrollDocs(filter);
   const byDoc = new Map<string, DocChunk[]>();
@@ -31,19 +27,12 @@ export async function loadDocTexts(filter: DocFilter): Promise<DocText[]> {
 
   return [...byDoc.entries()]
     .map(([docId, list]) => {
-      const preferred = list.some(
-        (c) => c.collection === config.qdrantCollection,
-      )
-        ? config.qdrantCollection
-        : list[0].collection;
-      const own = list
-        .filter((c) => c.collection === preferred)
-        .sort((a, b) => a.chunkIndex - b.chunkIndex);
+      const own = [...list].sort((a, b) => a.chunkIndex - b.chunkIndex);
       return {
         docId,
         title: own[0].title ?? own[0].fileName,
         fileName: own[0].fileName,
-        collection: preferred,
+        collection: own[0].collection,
         text: own.map((c) => c.content).join("\n"),
       };
     })

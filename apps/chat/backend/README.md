@@ -1,7 +1,9 @@
 # LangGraph Backend (`agent.ts`)
 
 사용자 질문에서 학생·교수·과목 등을 찾아(entity_resolver), 질문 조건에 맞는 **탐색 계획**을 골라 온톨로지(Neo4j) · RDB(postgres_consumer) · PDF(Qdrant) · 데이터 레이크(Iceberg)를 오가며 조회하고, 확정된 결론을 LLM 이 문장으로 전달한다.
-기대하는 질의 흐름은 `대학교 AX 데모 데이터.zip` 의 `index.html`(예시 질문 12개)을 기준으로 한다.
+기대하는 질의 흐름은 데모 자료 `대학교 AX 데모 데이터.zip` 의 `index.html`(예시 질문 12개, 저장소에는 없음)을 기준으로 한다. 질문과 기대 답은 [4. 실행 · 테스트](#4-실행--테스트) 의 검증 결과 표에 옮겨 두었다.
+
+앱 설치·환경변수는 [apps/chat/README.md](../README.md), 데이터 플랫폼 기동은 [루트 README](../../../README.md).
 
 - 1단계(완료): 저장소별 연결 + router 에서 각 저장소 호출 확인
 - 2단계(완료): 조건별 router → 되묻기 / 탐색 계획 / 답변 합성. 데모 12개 질문 모두 기대 답과 일치
@@ -22,7 +24,7 @@ backend/
     ├── config.ts          # 접속 정보 · 모델 · 기준일 (환경변수, 기본값은 로컬 compose 기준)
     ├── rdb.ts             # postgres_consumer   (pg)
     ├── graph.ts           # Neo4j               (neo4j-driver)
-    ├── vector.ts          # Qdrant + bge-m3     (@qdrant/js-client-rest, Ollama /api/embed) — documents + pdf_documents
+    ├── vector.ts          # Qdrant + bge-m3     (@qdrant/js-client-rest, Ollama /api/embed) — documents
     └── lake.ts            # Iceberg via Trino   (trino-client)
 ```
 
@@ -65,7 +67,7 @@ START → router ─┬─ clarify ───────────────
 - **기준일**: `AS_OF_DATE`(없으면 오늘). 데모 데이터 기준일은 2026-12-08. "이번 학기" = 2026-2, "다음 학기" = 2027-1
 - **현재 학기**: 3~8월 1학기, 9~2월 2학기 / **납부일 학기**: 2~7월 1학기, 8~12월 2학기 (입사 전 2월·8월에 납부)
 - **근속**: 퇴직자는 `retire_date` 까지, 마지막 날 포함 (정해진 교수 1995-03-01 ~ 2025-02-28 = 30년)
-- **영수증**: 수납영수증(표의 학기 표기) · 카드전표 · 환불확인서(학기는 거래일로 추정, 환불은 음수). 같은 문서가 두 컬렉션에 있으면 `documents` 쪽을 쓴다
+- **영수증**: 수납영수증(표의 학기 표기) · 카드전표 · 환불확인서(학기는 거래일로 추정, 환불은 음수)
 - **학과 약칭**: 컴공 · 전자(과) · 경영 · 국문(과) → `lib/entities.ts` 의 `DEPT_ALIASES`
 - **되묻기 답변**: 학과명/약칭 · 학번 · "첫 번째" 로 고를 수 있다
 
@@ -88,7 +90,7 @@ START → router ─┬─ clarify ───────────────
 ## 4. 실행 · 테스트
 
 ```bash
-# 컨테이너(루트) 와 호스트 Ollama(bge-m3, qwen2.5:3b) 가 떠 있어야 한다
+# apps/chat 에서. 컨테이너(루트 make up)와 호스트 Ollama(bge-m3, qwen2.5:3b)가 떠 있어야 한다
 npx @langchain/langgraph-cli dev --no-browser   # http://localhost:2024 (코드 바꾸면 자동 재시작)
 npm run dev                                      # http://localhost:3000 (채팅 UI)
 ```
@@ -102,11 +104,13 @@ Studio(`https://smith.langchain.com/studio?baseUrl=http://localhost:2024`)에서
 | -------- | ----------------- | --------------- |
 | `/graph` | 온톨로지 1-hop 관계     | `/graph 김민준`    |
 | `/sql`   | RDB 기본 정보         | `/sql 운영체제`     |
-| `/doc`   | Qdrant 검색 (두 컬렉션) | `/doc 휴학 최대 기간` |
+| `/doc`   | Qdrant 검색          | `/doc 휴학 최대 기간` |
 | `/lake`  | Iceberg CDC 이력    | `/lake 홍길동`     |
 | `/chat`  | LLM               | `/chat 안녕`      |
 
 ### 검증 결과 (2026-12-09, `AS_OF_DATE=2026-12-08`, LangGraph dev 서버 포함)
+
+> 아래 결과는 레거시 컬렉션 `pdf_documents` 를 함께 검색하던 때 측정했다. `documents` 하나로 바꾼 뒤에는 아직 다시 돌려 보지 않았다.
 
 | 질문 | 계획 | 답 (데모 기대값과 일치) |
 | --- | --- | --- |
@@ -127,9 +131,9 @@ Studio(`https://smith.langchain.com/studio?baseUrl=http://localhost:2024`)에서
 
 데모에 없지만 데이터에 들어 있는 케이스도 맞게 판단한다: 김민준(연속 거주, 보증금 없음 → 정상), 컴공 홍길동 근로장학금(규정상 등록금 감면과 무관 → 감면 0원 정상).
 
-### **여러 데이터를 오가며 답하는 예시 질문**
+### 여러 데이터를 오가며 답하는 예시 질문
 
-| **질문**                           | **탐색 경로**                                                            | **결과**                |
+| 질문                           | 탐색 경로                                                            | 결과                |
 | -------------------------------- | -------------------------------------------------------------------- | --------------------- |
 | 이서연 학생 2학기 기숙사 납부 내역에 이상한 점 있어?  | 온톨로지(거주 기숙사) → RDB(관리비) → PDF(영수증 파싱) → PDF(식비 규정) → 직전 학기 거주 여부와 대조 | 보증금 중복 수납 의심          |
 | 박지우 학생 장학금이 등록금에 제대로 반영됐어?       | PDF(장학증서) → RDB(등록금) → PDF(규정) → 대조                                  | 정상 반영                 |
@@ -138,7 +142,6 @@ Studio(`https://smith.langchain.com/studio?baseUrl=http://localhost:2024`)에서
 | 홍길동 학생 다음 학기에 들을 수 있는 과목은?       | 되묻기 → RDB(이수 내역) → 온톨로지(선수과목)                                        | 알고리즘·운영체제 가능, 인공지능 불가 |
 | 기숙사 무단외박하면 위약금 얼마야?              | PDF 규정 검색만                                                           | 조항 인용                 |
 
-
 ## 5. 저장소 연결 방식
 
 MCP 서버 대신 **각 제품의 공식 클라이언트 라이브러리**를 LangGraph 프로세스 안에서 직접 호출한다.
@@ -146,7 +149,7 @@ MCP 서버 대신 **각 제품의 공식 클라이언트 라이브러리**를 La
 | 저장소 | 접속 | 사용 라이브러리 | MCP 를 쓰지 않은 이유 |
 | --- | --- | --- | --- |
 | Neo4j (온톨로지) | `bolt://localhost:7687` | `neo4j-driver` (Neo4j 공식) | 공식 MCP(`neo4j/mcp`, Go)가 있으나 LLM 이 Cypher 를 직접 작성하는 방식이라 작은 모델로는 불안정. 실행 프로세스도 하나 늘어남 |
-| Qdrant (벡터) | `http://localhost:6333`, 컬렉션 `documents` + `pdf_documents` | `@qdrant/js-client-rest` (공식) | 공식 MCP(`mcp-server-qdrant`)는 FastEmbed 임베딩만 지원 → 이미 적재된 bge-m3 벡터를 검색할 수 없음 |
+| Qdrant (벡터) | `http://localhost:6333`, 컬렉션 `documents` | `@qdrant/js-client-rest` (공식) | 공식 MCP(`mcp-server-qdrant`)는 FastEmbed 임베딩만 지원 → 이미 적재된 bge-m3 벡터를 검색할 수 없음 |
 | Postgres (consumer) | `localhost:5433/consumer` | `pg` (node-postgres, 사실상 표준) | 공식 reference MCP(`@modelcontextprotocol/server-postgres`)는 아카이브됨, 공식 후속 없음 |
 | Iceberg | Trino `http://localhost:8081`, 카탈로그 `iceberg` | `trino-client` (trinodb 공식) | Trino 공식 MCP 없음 |
 
@@ -154,19 +157,16 @@ MCP 서버 대신 **각 제품의 공식 클라이언트 라이브러리**를 La
 - SQL/Cypher 값은 파라미터 바인딩으로 넘긴다. `trino-client` 는 바인딩이 없어서 문자열 값은 `literal()` 로 이스케이프한다.
 - 접속 정보는 `datasources/config.ts` 의 기본값을 쓰고, 바꿀 때만 `.env` 에 설정한다 (`.env.example` 참고).
 
-### Qdrant 컬렉션 2개를 함께 사용
+### Qdrant 검색
 
-| 컬렉션 | 적재 주체 | 문서 수 | 벡터 | 본문 필드 | 업무 메타데이터 |
-| --- | --- | --- | --- | --- | --- |
-| `documents` | `pdf-embedding-worker` 파이프라인 | 46개 (전체) | named `dense` | `content` (표는 Markdown) | 없음 |
-| `pdf_documents` | `services/qdrant` 실습 | 26개 (영수증 일부, 강의계획서 DOC022, 장학금 규정, 연구실적서 12개) | 이름 없는 기본 벡터 | `text` (표는 `행, 열 = 값`) | `doc_id` · `doc_type` · `owner_id` |
+컬렉션 `documents` (`pdf-embedding-worker` 적재, 46개 문서 전체, named vector `dense`, 본문 `content` — 표는 Markdown). payload 에 업무 메타데이터가 없다.
 
-- 둘 다 Ollama `bge-m3` 로 임베딩되어 같은 질의 벡터, 같은 cosine 점수로 비교할 수 있다.
-- `searchDocs(query, { docIds, docTypes, ownerIds, fileNames, limit })`: 두 컬렉션을 함께 검색해 점수순으로 합친다. 같은 문서의 같은 본문이 양쪽에 있으면 하나만 남긴다.
-- `scrollDocs(filter)`: 필터에 맞는 청크를 두 컬렉션에서 모두 가져온다 (`collection` 필드로 구분). 금액 합산은 `lib/documents.ts` 의 `loadDocTexts` 가 문서당 한 컬렉션(`documents` 우선)만 쓴다.
-- 필터와 결과 메타데이터(`docId` · `docType` · `ownerId` · `title`)는 46개 문서 전체가 있는 RDB `public.documents` 를 기준으로 맞춘다. `file_path` 의 파일명이 `documents.file_name`, `pdf_documents.source` 와 같다.
+- `searchDocs(query, { docIds, docTypes, ownerIds, fileNames, limit })`: 의미 검색 (top-k). 같은 문서의 같은 본문은 하나만 남긴다.
+- `scrollDocs(filter)`: 필터에 맞는 청크 전부 (집계용). 금액 합산은 `lib/documents.ts` 의 `loadDocTexts` 가 문서 단위로 모아서 쓴다.
+- 필터와 결과 메타데이터(`docId` · `docType` · `ownerId` · `title`)는 RDB `public.documents` 를 기준으로 맞춘다. `file_path` 의 파일명이 Qdrant `file_name` 과 같다.
+- 검색은 `pdf.documents` 에서 SUCCESS 인 문서 ID 의 Point 로만 한정한다 (`activeDocumentIds`).
 
-## 6. 데이터 현황 · 주의점 (2026-12-09 확인)
+## 6. 데이터 현황 · 주의점
 
 | 저장소 | 내용 |
 | --- | --- |
@@ -174,19 +174,15 @@ MCP 서버 대신 **각 제품의 공식 클라이언트 라이브러리**를 La
 | postgres_consumer `pdf.*` | PDF 파이프라인 작업 DB. 46개 문서 모두 SUCCESS, 청크 120개 |
 | Neo4j | 데모 그래프 (Student, Professor, Offering, Document, ResearchTopic …) + 관계마다 `source`(RDB / PDF(연구실적서)) |
 | Qdrant `documents` | 파이프라인 결과. named vector `dense`(1024, Cosine) |
-| Qdrant `pdf_documents` | 실습 적재분 26개 문서 76청크. 기본 벡터(1024, Cosine) + 업무 메타데이터 payload |
 | Iceberg `iceberg.pdf.document_chunks` | 청크 원문 120개 (재임베딩 원천) |
 | Iceberg `iceberg.cdc.*` | CDC 원본 복제. 현재 스냅샷(`__op = r`)만 있음 |
 
-알려진 문제 (데이터는 수정하지 않았고 코드에서 우회):
+알려진 문제:
 
-1. **Qdrant `documents` 에 이전 실행의 Point 가 남아 있음** — 360개 중 현재 유효 120개. `pdf.documents` 의 SUCCESS 문서 ID 로 필터링해서 우회 (`vector.ts` 의 `activeDocumentIds`). 정리하려면 고아 Point 삭제 필요.
-2. **Qdrant payload 에 금액 · 학기가 없음** — 지금은 질의 때 영수증 본문을 정규식으로 파싱한다 (`lib/documents.ts`). 적재 단계에서 추출해 payload 에 넣으면 더 확실하고 빠르다.
-3. **Neo4j 에 예전 직무/기술 실습 데이터(Company, Job, Skill, `id` 없는 Course)가 섞여 있음** — `id` 가 있는 노드만 사용해서 우회.
-4. **Qdrant `pdf_documents` 는 46개 중 26개 문서만 있다** — 학칙·생활관 규정 등은 `documents` 에만 있으므로 두 컬렉션을 함께 검색한다.
-5. **질문만으로 하는 의미 검색은 비슷한 양식의 문서끼리 순위가 섞인다** — 예: "인공지능 강의 평가 방법" 만으로는 DOC022 가 4위. 그래서 `course_evaluation` 은 그래프로 `doc_id` 를 먼저 찾고 `docIds` 필터로 검색한다.
-6. **Neo4j healthcheck 가 10초마다 `cypher-shell`(JVM)을 띄운다** — 메모리가 부족해 스왑이 차면 JVM 이 10초 안에 끝나지 못하고 쌓여 CPU 를 300% 가까이 쓴다 (2026-12-09 관찰). 수동 조회도 `cypher-shell` 대신 드라이버로 하는 편이 가볍다.
-7. **`iceberg-trino` 가 OOM 으로 종료됐다** (`OOMKilled=true`, exit 137, restart 정책 `no`, 2026-12-09 관찰) — 같은 시점 스왑 13GB 중 12GB 사용. 계획(Plan)들은 Trino 를 쓰지 않으므로 데모 질문에는 영향이 없고, `/lake` 만 `조회에 실패했습니다: ECONNREFUSED` 로 응답한다. 필요하면 `docker start iceberg-trino`.
+1. **Qdrant payload 에 금액 · 학기가 없음** — 지금은 질의 때 영수증 본문을 정규식으로 파싱한다 (`lib/documents.ts`). 적재 단계에서 추출해 payload 에 넣으면 더 확실하고 빠르다.
+2. **질문만으로 하는 의미 검색은 비슷한 양식의 문서끼리 순위가 섞인다** — 예: "인공지능 강의 평가 방법" 만으로는 DOC022 가 4위. 그래서 `course_evaluation` 은 그래프로 `doc_id` 를 먼저 찾고 `docIds` 필터로 검색한다.
+3. **Neo4j healthcheck 가 10초마다 `cypher-shell`(JVM)을 띄운다** — 메모리가 부족해 스왑이 차면 JVM 이 10초 안에 끝나지 못하고 쌓여 CPU 를 300% 가까이 쓴다 (2026-12-09 관찰). 수동 조회도 `cypher-shell` 대신 드라이버로 하는 편이 가볍다.
+4. **`iceberg-trino` 가 OOM 으로 종료됐다** (`OOMKilled=true`, exit 137, restart 정책 `no`, 2026-12-09 관찰) — 같은 시점 스왑 13GB 중 12GB 사용. 계획(Plan)들은 Trino 를 쓰지 않으므로 데모 질문에는 영향이 없고, `/lake` 만 `조회에 실패했습니다: ECONNREFUSED` 로 응답한다. 필요하면 `docker start iceberg-trino`.
 
 ### 한계
 

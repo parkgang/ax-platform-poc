@@ -1,4 +1,0 @@
-docling
-qdrant-client
-requests
-python-dotenv

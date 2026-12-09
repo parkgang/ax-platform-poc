@@ -59,7 +59,7 @@ make up                     # 전체 기동 (pdf-embedding-init → pdf-embeddin
 
 `pdf-embedding-init` 이 기동할 때 `services/qdrant/data/pdf/*.pdf`(46개)를 `s3://pdf/seed/` 로 올립니다. 그러면 DAG 다음 주기(최대 2분)에 등록되고 Worker 가 처리합니다. 별도 명령은 필요 없습니다.
 
-- 파일은 qdrant 실습 폴더에 그대로 두고 읽기 전용으로 마운트합니다 (qdrant 스크립트의 `PDF_DIR=./data/pdf` 를 깨지 않기 위해).
+- 파일은 `services/qdrant/data/pdf/` 에 두고 읽기 전용으로 마운트합니다.
 - 같은 크기·MD5 파일이 이미 있으면 건너뜁니다. 그래서 다시 기동해도 중복으로 올리지 않고, 폴더의 파일을 바꾸면 그 파일만 다시 올라가서 재처리됩니다.
 - 버킷에서 시드 파일을 지워도 다음 기동 때 다시 올라옵니다. 시드를 끄려면 `docker-compose.yml` 에서 `PDF_SEED_DIR` 을 비웁니다.
 
@@ -197,9 +197,12 @@ pdf-embedding/
 └── requirements.txt
 ```
 
-## 8. 다음 단계
+## 8. 이 데이터를 쓰는 곳
+
+LangGraph 에이전트(`apps/chat/backend`)가 Qdrant `documents` 를 검색합니다. payload 에 업무 메타데이터가 없어서, 에이전트가 파일명으로 RDB `public.documents`(doc_type, owner_id)와 맞춰 필터·보강합니다. 자세한 내용은 [apps/chat/backend/README.md](../../apps/chat/backend/README.md#5-저장소-연결-방식).
+
+## 9. 다음 단계
 
 - Iceberg 작은 파일 정리(`optimize`, `expire_snapshots`)를 주기 DAG 로 추가
 - BGE-M3 sparse 벡터(FlagEmbedding) 추가 → Qdrant `sparse` 슬롯 채워서 Hybrid Search
-- 원본 DB `documents` 테이블(doc_type, owner_id)과 파일명으로 매칭해 payload 에 업무 메타데이터 추가 → "특정 학생의 영수증만" 같은 필터 검색
-- RAG API: Qdrant 검색 → `pdf.documents` 로 원본 조회
+- 적재 단계에서 `public.documents` 의 doc_type·owner_id, 영수증 금액·학기를 payload 에 넣기 → 지금은 에이전트가 질의 때 RDB 조회·정규식 파싱으로 대신함

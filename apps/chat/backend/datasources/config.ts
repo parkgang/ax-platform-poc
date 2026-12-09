@@ -17,8 +17,6 @@ export const config = {
   qdrantUrl: env("QDRANT_URL", "http://localhost:6333"),
   qdrantCollection: env("QDRANT_COLLECTION", "documents"),
   qdrantVectorName: "dense",
-  // services/qdrant 실습에서 적재한 참고 컬렉션 (doc_id / doc_type / owner_id payload 포함)
-  qdrantRefCollection: env("QDRANT_REF_COLLECTION", "pdf_documents"),
   embeddingVersion: env("EMBEDDING_VERSION", "1"),
 
   // iceberg (Trino 로 조회)

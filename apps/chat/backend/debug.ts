@@ -119,7 +119,7 @@ async function rdbProfile(entities: Entity[]) {
   );
 }
 
-// Qdrant: PDF 의미 검색 (documents + pdf_documents)
+// Qdrant: PDF 의미 검색 (documents)
 async function vectorSearch(question: string) {
   const hits = await searchDocs(question, { limit: 5 });
   if (hits.length === 0) return "관련 문서를 찾지 못했습니다.";

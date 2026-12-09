@@ -1,61 +1,43 @@
--- 전체 노드 조회
-MATCH (n)
-RETURN n
+// Neo4j Browser 에 붙여 넣어 쓰는 점검 쿼리 모음 (대학교 그래프)
 
--- 전체 관계 조회
-MATCH (a)-[r]->(b)
-RETURN a, r, b
-
--- 노드 개수 확인
+// 라벨별 노드 수 (기대: 175개)
 MATCH (n)
 RETURN labels(n) AS label, count(n) AS count
-ORDER BY label
+ORDER BY label;
 
--- 관계 개수 확인
+// 관계 타입별 개수 (기대: 399개)
 MATCH ()-[r]->()
 RETURN type(r) AS relationship, count(r) AS count
-ORDER BY relationship
+ORDER BY relationship;
 
--- 기업과 직무 관계 확인
-MATCH (c:Company {name: '네이버'})-[:HAS_ROLE]->(j:Job)
-RETURN c.name AS company, j.name AS job
+// 출처별 관계 수: RDB / PDF(연구실적서)
+MATCH ()-[r]->()
+RETURN r.source AS source, count(r) AS count;
 
--- 직무별 요구 기술 확인
--- 백엔드 개발자에게 필요한 기술:
-MATCH (j:Job {name: '백엔드 개발자'})-[:REQUIRES]->(s:Skill)
-RETURN j.name AS job, collect(s.name) AS skills
--- 데이터 엔지니어에게 필요한 기술:
-MATCH (j:Job {name: '데이터 엔지니어'})-[:REQUIRES]->(s:Skill)
-RETURN j.name AS job, collect(s.name) AS skills
+// 학생 → 지도교수 → 학과
+MATCH (s:Student)-[:ADVISED_BY]->(p:Professor)-[:BELONGS_TO]->(d:Department)
+RETURN s.id, s.name, p.name AS advisor, d.name AS dept
+ORDER BY s.id;
 
--- 기술을 가르치는 교육 과정 확인
--- Python을 가르치는 교육 과정:
-MATCH (c:Course)-[:TEACHES]->(s:Skill {name: 'Python'})
-RETURN c.name AS course, s.name AS skill
--- PostgreSQL을 가르치는 교육 과정:
-MATCH (c:Course)-[:TEACHES]->(s:Skill {name: 'PostgreSQL'})
-RETURN c.name AS course, s.name AS skill
+// 공동연구 (연구실적서 PDF 유래)
+MATCH (a:Professor)-[:COLLABORATES_WITH]->(b:Professor)
+RETURN a.name, b.name;
 
--- 직무와 교육 과정 연결하기 (중요)
--- 데이터 엔지니어가 필요한 기술을 교육하는 과정 찾기
-MATCH (j:Job {name: '데이터 엔지니어'})-[:REQUIRES]->(s:Skill)<-[:TEACHES]-(c:Course)
-RETURN
-    j.name AS job,
-    s.name AS required_skill,
-    c.name AS recommended_course
-ORDER BY required_skill
+// 선수과목 체인
+MATCH path = (:Course)-[:PREREQUISITE_OF*]->(:Course)
+RETURN path;
 
--- 기술 간 연관 관계 확인
--- 현재 초기 데이터에는 RELATED_TO 관계가 없으므로 결과가 없을 수 있어.
-MATCH (s1:Skill)-[r:RELATED_TO]->(s2:Skill)
-RETURN s1.name, type(r), s2.name
+// 학생이 들은 분반과 담당 교수
+MATCH (s:Student {id: 'S2023001'})-[:ENROLLED_IN]->(o:Offering)-[:OFFERING_OF]->(c:Course),
+      (p:Professor)-[:TEACHES]->(o)
+RETURN o.id, c.name, p.name;
 
--- 데이터 무결성 검증
--- 존재하지 않는 노드를 참조하는 관계가 있는지 확인:
-MATCH (a)-[r]->(b)
-WHERE a IS NULL OR b IS NULL
-RETURN a, r, b
--- 필수 속성인 name이 누락된 노드 확인:
+// 무결성: id 또는 name 이 없는 노드 (기대: 0건)
 MATCH (n)
-WHERE n.name IS NULL
-RETURN labels(n), n
+WHERE n.id IS NULL OR n.name IS NULL
+RETURN labels(n), n;
+
+// 무결성: 관계가 없는 노드
+MATCH (n)
+WHERE NOT (n)--()
+RETURN labels(n), n.id, n.name;

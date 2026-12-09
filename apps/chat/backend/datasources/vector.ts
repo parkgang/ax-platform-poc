@@ -1,12 +1,8 @@
 // 벡터 DB: Qdrant (공식 @qdrant/js-client-rest) + Ollama bge-m3 질의 임베딩
 //
-// 두 컬렉션을 함께 검색한다. 둘 다 bge-m3(Ollama /api/embed)로 임베딩되어 같은 질의 벡터를 쓸 수 있다.
-//
-// | 컬렉션          | 적재 주체                          | 벡터             | 본문 필드 | 업무 메타데이터            |
-// | documents       | pdf-embedding-worker (46개 문서)   | named "dense"    | content   | 없음 → RDB 로 보강         |
-// | pdf_documents   | services/qdrant 실습 (26개 문서)   | unnamed(기본)    | text      | doc_id/doc_type/owner_id   |
-//
-// 결과에는 두 컬렉션 모두 RDB public.documents 기준의 doc_id / doc_type / owner_id 를 붙여 같은 모양으로 돌려준다.
+// 컬렉션: documents (pdf-embedding-worker 가 적재, named vector "dense", 본문 필드 content)
+// payload 에 업무 메타데이터가 없으므로 파일명으로 RDB public.documents 와 맞춰
+// doc_id / doc_type / owner_id / title 을 붙여 돌려준다.
 import { QdrantClient } from "@qdrant/js-client-rest";
 
 import { config } from "./config";
@@ -74,8 +70,8 @@ const COLLECTIONS: CollectionSpec[] = [
       "headings",
       "content",
     ],
-    // 이전 실행에서 남은 Point(다른 document_id)가 섞여 있어서
     // 작업 DB(pdf.documents)에서 SUCCESS 인 문서의 document_id 로만 찾는다.
+    // (재처리 도중이거나 DB 만 초기화된 경우 남아 있을 수 있는 Point 를 걸러낸다)
     filter: async (fileNames) => [
       {
         key: "document_id",
@@ -92,22 +88,6 @@ const COLLECTIONS: CollectionSpec[] = [
         pages: (p.page_numbers as number[] | undefined) ?? [],
         headings: (p.headings as string[] | undefined) ?? [],
         content: String(p.content ?? ""),
-      };
-    },
-  },
-  {
-    name: config.qdrantRefCollection,
-    payloadFields: ["source", "chunk_index", "page_numbers", "text"],
-    filter: async (fileNames) => [{ key: "source", match: { any: fileNames } }],
-    toChunk: (point) => {
-      const p = point.payload ?? {};
-      return {
-        score: point.score,
-        fileName: String(p.source ?? ""),
-        chunkIndex: Number(p.chunk_index ?? 0),
-        pages: (p.page_numbers as number[] | undefined) ?? [],
-        headings: [],
-        content: String(p.text ?? ""),
       };
     },
   },
@@ -147,7 +127,7 @@ type DocMeta = Pick<
   "fileName" | "docId" | "docType" | "ownerId" | "title"
 >;
 
-/** 필터에 맞는 문서 목록. file_path('pdf/x.pdf') 의 파일명이 Qdrant 의 file_name / source 와 같다. */
+/** 필터에 맞는 문서 목록. file_path('pdf/x.pdf') 의 파일명이 Qdrant 의 file_name 과 같다. */
 async function resolveDocs(filter: DocFilter): Promise<DocMeta[]> {
   return sql<DocMeta>(
     `SELECT regexp_replace(file_path, '^.*/', '') AS "fileName",
@@ -179,7 +159,7 @@ function withMeta(
 // 검색 / 전체 조회
 // ---------------------------------------------------------------------------
 
-/** 의미 검색 (top-k). 두 컬렉션을 같이 찾아 점수순으로 합친다. */
+/** 의미 검색 (top-k). 컬렉션별 결과를 점수순으로 합친다. */
 export async function searchDocs(
   query: string,
   { limit = 5, ...filter }: DocFilter & { limit?: number } = {},
@@ -194,7 +174,7 @@ export async function searchDocs(
       const result = await getClient().query(spec.name, {
         query: vector,
         using: spec.using,
-        // 컬렉션 간 중복을 걸러낸 뒤에도 limit 개가 남도록 넉넉히 가져온다
+        // 같은 본문 중복을 걸러낸 뒤에도 limit 개가 남도록 넉넉히 가져온다
         limit: limit * 2,
         with_payload: spec.payloadFields,
         filter: { must: await spec.filter(fileNames) },
@@ -205,8 +185,7 @@ export async function searchDocs(
     }),
   );
 
-  // 같은 bge-m3 cosine 점수라 그대로 비교해서 합친다.
-  // 같은 문서의 같은 본문이 두 컬렉션에 모두 있으면 (점수도 같다) 하나만 남긴다.
+  // 같은 문서의 같은 본문(청크 overlap 등)은 하나만 남긴다.
   const seen = new Set<string>();
   return perCollection
     .flat()
@@ -220,10 +199,7 @@ export async function searchDocs(
     .slice(0, limit);
 }
 
-/**
- * 필터에 맞는 청크를 전부 가져온다 (집계용, top-k 검색 아님).
- * 같은 문서가 두 컬렉션에 모두 있을 수 있으므로, 금액 합산 등에서는 문서(docId)당 한 컬렉션만 써야 한다.
- */
+/** 필터에 맞는 청크를 전부 가져온다 (집계용, top-k 검색 아님). */
 export async function scrollDocs(filter: DocFilter): Promise<DocChunk[]> {
   const docs = await resolveDocs(filter);
   if (docs.length === 0) return [];

@@ -16,8 +16,9 @@ up: ## 전체(또는 s=) 기동 — 초기화 작업 포함, healthy 될 때까�
 down: ## 컨테이너 중지/삭제 (데이터 볼륨 유지)
 	$(COMPOSE) down $(s)
 
-reset: ## 데이터 볼륨까지 삭제 후 처음부터 다시 기동
+reset: ## 데이터 볼륨(+ Qdrant bind mount)까지 삭제 후 처음부터 다시 기동
 	$(COMPOSE) down -v
+	rm -rf services/qdrant/qdrant_storage
 	$(COMPOSE) up -d --wait
 
 ps: ## 상태 확인
