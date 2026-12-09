@@ -54,7 +54,7 @@ def main() -> None:
 def seed_pdfs() -> None:
     """PDF_SEED_DIR 의 PDF 를 s3://pdf/<PDF_SEED_PREFIX> 로 올린다 (이미 같은 파일이 있으면 건너뜀).
 
-    시드 파일을 버킷에서 지우면 다음 기동 때 다시 올라온다 (ontology-init 의 MERGE 와 같은 성격).
+    시드 파일을 버킷에서 지우면 다음 기동 때 다시 올라온다 (Neo4j 시드 적재의 MERGE 와 같은 성격).
     끄려면 PDF_SEED_DIR 을 빈 값으로 둔다.
     """
     seed_dir = os.getenv("PDF_SEED_DIR", "")

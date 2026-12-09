@@ -3,23 +3,25 @@
 ○○대학교의 학생·교수·과목·기숙사·문서·연구분야를 **관계 그래프**로 저장합니다. LangGraph 에이전트가 "누구의 지도교수", "어떤 분반을 들었나", "공동연구자", "선수과목" 같은 관계를 여기서 찾고, 숫자·속성은 RDB 에서 확인합니다.
 
 ```text
-Neo4j (ontology-neo4j)  ◀── ontology-init (시드 적재, MERGE 라 반복 실행 안전)
+Neo4j (ontology-neo4j)  ◀── post_start 훅: cypher-shell -f seed/university.cypher (MERGE 라 반복 실행 안전)
      ▲
      └── LangGraph 에이전트 (apps/chat/backend/datasources/graph.ts)
 ```
 
 ## 1. 실행 · 접속
 
-루트에서 `make up` 하면 `neo4j` → `ontology-init` 순으로 뜹니다. 이 디렉터리에서 `docker compose up -d --build` 로 단독 실행할 수도 있습니다.
+루트에서 `make up` 하면 `neo4j` 가 뜬 뒤 compose `post_start` 훅이 컨테이너 안의 `cypher-shell` 로 시드를 적재합니다. 적재가 끝나야 healthy 가 됩니다. 이 디렉터리에서 `docker compose up -d` 로 단독 실행할 수도 있습니다.
+
+> 공식 Neo4j 이미지에는 Postgres 의 `/docker-entrypoint-initdb.d` 같은 시드 훅이 없어서 이렇게 합니다. `post_start` 는 Docker Compose 2.30 이상이 필요합니다.
 
 | 서비스 | 주소 |
 | --- | --- |
 | Neo4j Browser | http://localhost:7474 (`bolt://localhost:7687`, neo4j / password123) |
 
-시드 파일은 이미지에 들어갑니다. `scripts/` 를 바꿨다면 다시 빌드합니다.
+시드 파일(`scripts/seed/`)은 컨테이너에 읽기 전용으로 마운트됩니다. 시드를 바꿨다면 컨테이너를 다시 만들어야 훅이 다시 돕니다(설정이 같으면 `make up` 만으로는 재생성되지 않습니다). 기존 노드까지 지우려면 `make reset` 을 씁니다.
 
 ```bash
-make build s=ontology-init && make up s=ontology-init
+docker compose up -d --force-recreate --wait neo4j
 ```
 
 적재 결과 점검: Browser 에 `scripts/inspect_ontology.cypher` 를 붙여 넣거나, 호스트에서 `NEO4J_URI=bolt://localhost:7687 python scripts/inspect_ontology.py`.
@@ -81,13 +83,11 @@ MATCH (n) RETURN labels(n) AS label, count(*) ORDER BY label
 ```text
 ontology/
 ├── scripts/
-│   ├── init_ontology.py          # seed/university.cypher 적재 (ontology-init 컨테이너)
 │   ├── seed/university.cypher    # 대학교 그래프 (한 줄에 Cypher 문 하나)
 │   ├── inspect_ontology.py       # 노드·관계·출처별 개수 출력
 │   └── inspect_ontology.cypher   # Browser 에서 붙여 넣는 점검 쿼리 모음
-├── docker-compose.yml            # neo4j, ontology-init
-├── Dockerfile                    # ontology-init 이미지
-└── requirements.txt
+├── docker-compose.yml            # neo4j (+ post_start 시드 적재)
+└── requirements.txt              # inspect_ontology.py 용
 ```
 
 ## 4. 참고

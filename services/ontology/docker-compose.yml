@@ -14,28 +14,29 @@ services:
     volumes:
       - neo4j_data:/data
       - neo4j_logs:/logs
+      - ./scripts/seed:/seed:ro
 
+    # 공식 이미지에는 initdb.d 같은 시드 훅이 없어서, 기동 후 cypher-shell 로 시드를 적재한다.
+    # 모두 MERGE 라 재기동마다 실행해도 중복이 생기지 않는다.
+    # 적재가 끝나면 /tmp/seeded 를 남기고, healthcheck 가 이를 확인한다.
+    post_start:
+      - command:
+          - sh
+          - -c
+          - |
+            rm -f /tmp/seeded
+            until cypher-shell -u neo4j -p password123 'RETURN 1' >/dev/null 2>&1; do sleep 2; done
+            cypher-shell -u neo4j -p password123 -f /seed/university.cypher
+            touch /tmp/seeded
+
+    # healthy = DB 가 응답하고 시드 적재까지 끝났다
     healthcheck:
       test:
         - CMD-SHELL
-        - cypher-shell -u neo4j -p password123 'RETURN 1'
+        - test -f /tmp/seeded && cypher-shell -u neo4j -p password123 'RETURN 1'
       interval: 10s
       timeout: 5s
       retries: 10
-
-  # 온톨로지 초기 데이터 적재 (MERGE 기반이라 반복 실행해도 안전)
-  ontology-init:
-    build: .
-    image: ax-ontology-init:local
-    container_name: ontology-init
-    environment:
-      NEO4J_URI: bolt://neo4j:7687
-      NEO4J_USER: neo4j
-      NEO4J_PASSWORD: password123
-    depends_on:
-      neo4j:
-        condition: service_healthy
-    restart: "no"
 
 volumes:
   neo4j_data:

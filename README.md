@@ -55,14 +55,14 @@ ollama serve    # 이미 앱으로 떠 있으면 생략
 make up         # 전체 기동 (초기화 작업 포함, healthy 될 때까지 대기)
 ```
 
-처음에는 `ontology-init`, `pdf-embedding-worker` 이미지를 빌드합니다. Worker 는 Docling/torch 와 OCR 모델을 받아서 **수 분** 걸립니다.
+처음에는 `pdf-embedding-worker` 이미지를 빌드합니다. Worker 는 Docling/torch 와 OCR 모델을 받아서 **수 분** 걸립니다.
 
 기동하면 자동으로 일어나는 일:
 
 | 순서 | 내용 |
 | --- | --- |
 | `seaweedfs` → `seaweedfs-init` → `iceberg-rest` → `debezium-server` | warehouse 버킷 생성, 원본 DB 를 Iceberg `cdc.*` 로 스냅샷 후 실시간 복제 |
-| `neo4j` → `ontology-init` | 대학교 온톨로지 시드 적재 (노드 175개, 관계 399개) |
+| `neo4j` (기동 후 `post_start` 훅) | 대학교 온톨로지 시드 적재 (노드 175개, 관계 399개) |
 | `airflow-postgres`/`airflow-redis` → `airflow-init` → Airflow 컴포넌트 | Airflow 3 (CeleryExecutor) |
 | `postgres_consumer`/`seaweedfs`/`iceberg-rest` → `pdf-embedding-init` → `pdf-embedding-worker` | `pdf.*` 스키마·버킷·Iceberg 테이블 생성, 시드 PDF 46개 업로드 |
 
