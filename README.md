@@ -2,6 +2,10 @@
 
 AX 플랫폼 컨셉 프로젝트입니다. 가상의 ○○대학교 데이터를 가지고 **정형/비정형 데이터 수집 → 가공 → 저장 → AI 질의응답**까지 한 번에 돌려 봅니다.
 
+![AX 플랫폼 설계도](assets/ax-platform-poc.png)
+
+설계도 원본: [assets/ax-platform-poc.excalidraw](assets/ax-platform-poc.excalidraw) (<https://excalidraw.com> 에서 열어 수정)
+
 - 정형 데이터: 원본 Postgres → Debezium CDC → Iceberg(데이터 레이크) → Airflow(개인정보 마스킹) → consumer Postgres
 - 비정형 데이터: PDF 46개 → SeaweedFS → Airflow + Worker(Docling OCR, BGE-M3 임베딩) → Qdrant / Iceberg
 - 관계 데이터: Neo4j 온톨로지 (학생·교수·과목·기숙사·문서·연구분야)
@@ -143,6 +147,7 @@ make reset              # 볼륨·Qdrant 데이터까지 삭제 후 처음부터
 | 경로 | 역할 | 문서 |
 | --- | --- | --- |
 | `compose.yaml`, `Makefile` | 전체 실행 진입점 (`services/*` compose 를 `include`) | 이 문서 |
+| `assets` | 설계도 (`.png`, Excalidraw 원본) | 이 문서 상단 |
 | `services/debezium` | 원본 Postgres(대학 시드) + Debezium Server → Iceberg CDC | [README](services/debezium/README.md) |
 | `services/iceberg` | SeaweedFS + Iceberg REST 카탈로그 + Trino | [README](services/iceberg/README.md) |
 | `services/postgres` | consumer Postgres (마스킹된 업무 데이터 + PDF 작업 큐) | [README](services/postgres/README.md) |
@@ -152,6 +157,7 @@ make reset              # 볼륨·Qdrant 데이터까지 삭제 후 처음부터
 | `services/ontology` | Neo4j 온톨로지 + 시드 적재 | [README](services/ontology/README.md) |
 | `apps/chat` | Next.js 채팅 UI (assistant-ui) | [README](apps/chat/README.md) |
 | `apps/chat/backend` | LangGraph 에이전트 (라우팅·탐색 계획·답변 검증) | [README](apps/chat/backend/README.md) |
+| `prototypes` | 합치기 전 구성 요소별 컨셉 검증 코드 (본 프로젝트와 독립, 참고용) | [README](prototypes/README.md) |
 
 ## 5. 문제 해결
 

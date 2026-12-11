@@ -9,3 +9,11 @@ services/qdrant/qdrant_storage/
 # Python 바이트코드 캐시
 __pycache__/
 *.pyc
+
+# prototypes: 로컬 env·런타임 데이터
+prototypes/**/.env
+prototypes/**/.env.local
+prototypes/**/node_modules/
+prototypes/**/.next/
+prototypes/**/.langgraph_api/
+prototypes/**/qdrant_storage/
